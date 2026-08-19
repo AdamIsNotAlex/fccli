@@ -2047,7 +2047,7 @@ impl BinanceProvider {
     }
 
     pub fn canonicalize(&self, spec: &InstrumentSpec) -> Result<Instrument, ProviderError> {
-        if spec.provider().as_str() != "binance" {
+        if spec.provider().as_str() != "binance" || spec.venue().is_some() {
             return Err(ProviderError::Configuration(
                 "instrument is not valid for Binance",
             ));
