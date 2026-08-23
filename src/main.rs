@@ -12,8 +12,8 @@ use fccli::{
     chart::{detect_render_policy, no_color_present},
     clock::{Clock, SystemClock},
     provider::{
-        ProviderRegistry, binance::BinanceProvider, hyperliquid::HyperliquidProvider,
-        okx::OkxProvider,
+        ProviderRegistry, binance::BinanceProvider, bybit::BybitProvider,
+        hyperliquid::HyperliquidProvider, okx::OkxProvider,
     },
     terminal::CrosstermTerminalDriver,
 };
@@ -96,10 +96,18 @@ fn run_valid(args: Vec<OsString>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        let bybit = match BybitProvider::new(Arc::clone(&clock)) {
+            Ok(provider) => Arc::new(provider),
+            Err(error) => {
+                eprintln!("fccli: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
         let providers = match ProviderRegistry::new([
             provider as Arc<dyn fccli::provider::MarketDataProvider>,
             hyperliquid as Arc<dyn fccli::provider::MarketDataProvider>,
             okx as Arc<dyn fccli::provider::MarketDataProvider>,
+            bybit as Arc<dyn fccli::provider::MarketDataProvider>,
         ]) {
             Ok(providers) => providers,
             Err(error) => {
