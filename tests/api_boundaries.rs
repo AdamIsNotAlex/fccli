@@ -255,6 +255,25 @@ fn main() { let _ = OkxProvider::new(Arc::new(SystemClock)); }
         r#"fn main() { let _ = fccli::provider::okx::connect_websocket(); }"#,
     );
 }
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_or_connect_bybit_production_transport() {
+    assert_constructor_is_compiled_out(
+        "test-cannot-use-bybit-production-rest",
+        "test-transport",
+        "BybitProvider",
+        "new",
+        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bybit::BybitProvider}; fn main() { let _ = BybitProvider::new(Arc::new(SystemClock)); }"#,
+    );
+    assert_function_is_compiled_out(
+        "test-cannot-use-bybit-production-websocket",
+        "test-transport",
+        "bybit",
+        "connect_websocket",
+        r#"fn main() { let _ = fccli::provider::bybit::connect_websocket(); }"#,
+    );
+}
 #[cfg(feature = "production-transport")]
 #[test]
 fn production_transport_cannot_use_the_loopback_test_constructor() {
@@ -310,6 +329,25 @@ fn main() { let _ = OkxProvider::new_test("http://127.0.0.1:1", Arc::new(SystemC
         "okx",
         "connect_test_websocket",
         r#"fn main() { let _ = fccli::provider::okx::connect_test_websocket(); }"#,
+    );
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_construct_or_connect_bybit_test_transport() {
+    assert_constructor_is_compiled_out(
+        "production-cannot-use-bybit-test-rest",
+        "production-transport",
+        "BybitProvider",
+        "new_test",
+        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bybit::BybitProvider}; fn main() { let _ = BybitProvider::new_test("http://127.0.0.1:1", Arc::new(SystemClock)); }"#,
+    );
+    assert_function_is_compiled_out(
+        "production-cannot-use-bybit-test-websocket",
+        "production-transport",
+        "bybit",
+        "connect_test_websocket",
+        r#"fn main() { let _ = fccli::provider::bybit::connect_test_websocket(); }"#,
     );
 }
 fn assert_registry_associated_function_is_absent(

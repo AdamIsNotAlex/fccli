@@ -2266,7 +2266,7 @@ fn binary_semantic_instrument_error_exits_before_valid_dispatch() {
 fn binary_known_provider_passes_main_semantic_gate() {
     let output = Command::cargo_bin("fccli")
         .unwrap()
-        .args(["okx:btc", "1m"])
+        .args(["bybit:btc", "1m"])
         .output()
         .unwrap();
 
@@ -2299,9 +2299,9 @@ async fn direct_dispatch_known_unregistered_provider_fails_at_registry() {
     deps.stdin_is_tty = true;
     deps.stdout_is_tty = true;
 
-    let error = run_with_dependencies(["fccli", "bybit:btc", "1m"], deps)
+    let error = run_with_dependencies(["fccli", "coinbase:btc", "1m"], deps)
         .await
-        .expect_err("known unimplemented providers fail at registry");
+        .expect_err("known unregistered providers fail at registry");
 
     assert!(
         error

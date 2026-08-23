@@ -613,13 +613,14 @@ fn help_version_and_command_rendering_are_library_only_and_stable() {
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
     let help = help.to_string();
     for expected in [
-        "Render Binance, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
+        "Render Binance, Bybit, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
         "Usage: fccli [OPTIONS] [INSTRUMENT] [TIMEFRAME]",
         "-i, --interactive",
         "default: binance:btc",
         "unit-only s/m/h/d/w/M means 1",
         "fccli binance:btc/usdc 1h",
         "fccli btc.p",
+        "fccli bybit:btc 1h",
     ] {
         assert!(help.contains(expected), "missing {expected:?} in:\n{help}");
     }
