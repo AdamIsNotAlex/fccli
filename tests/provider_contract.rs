@@ -7,7 +7,6 @@ use std::{
 };
 
 use fccli::{
-    cli::canonicalize_instrument,
     clock::{Clock, ManualClock, SleepOutcome, checked_deadline, sleep_until_or_cancelled},
     error::ProviderError,
     model::{
@@ -20,8 +19,8 @@ use fccli::{
         ProviderFuture, ProviderRegistry, RateGateSnapshot, RateGateState, ReconcileAck,
         ReconcileAckPublishError, ReconcileAckUpdate, ReconcileExpectation,
         ReconcileExpectationError, WatermarkUpdate, accepted_watermark_channel,
-        binance::BinanceProvider, hyperliquid::HyperliquidProvider, okx::OkxProvider,
-        reconcile_ack_channel,
+        binance::BinanceProvider, bybit::BybitProvider, hyperliquid::HyperliquidProvider,
+        okx::OkxProvider, reconcile_ack_channel,
     },
 };
 use futures_util::{StreamExt, stream};
@@ -80,6 +79,16 @@ fn okx_provider(clock: Arc<dyn Clock>) -> Result<OkxProvider, ProviderError> {
 #[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
 fn okx_provider(clock: Arc<dyn Clock>) -> Result<OkxProvider, ProviderError> {
     OkxProvider::new_test("http://127.0.0.1:1", clock)
+}
+
+#[cfg(all(feature = "production-transport", not(feature = "test-transport")))]
+fn bybit_provider(clock: Arc<dyn Clock>) -> Result<BybitProvider, ProviderError> {
+    BybitProvider::new(clock)
+}
+
+#[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
+fn bybit_provider(clock: Arc<dyn Clock>) -> Result<BybitProvider, ProviderError> {
+    BybitProvider::new_test("http://127.0.0.1:1", clock)
 }
 
 #[derive(Clone)]
@@ -207,36 +216,45 @@ fn real_provider_capabilities_match_public_support_contract() {
     assert!(okx.timeframes.contains(&Timeframe::Second1));
     assert!(okx.timeframes.contains(&Timeframe::Hour6));
     assert!(!okx.timeframes.contains(&Timeframe::Hour8));
+    let bybit =
+        bybit_provider(Arc::new(ManualClock::new(MonoInstant::ZERO))).expect("Bybit provider");
+    let bybit = bybit.capabilities();
+    assert_eq!(bybit.history_page_limit, 1000);
+    assert!(!bybit.timeframes.contains(&Timeframe::Second1));
+    assert!(!bybit.timeframes.contains(&Timeframe::Hour8));
+    assert!(!bybit.timeframes.contains(&Timeframe::Day3));
+    assert!(bybit.timeframes.contains(&Timeframe::Hour6));
 }
 
 #[test]
-fn registry_registers_three_providers_and_supports_borrowed_lookup() {
+fn registry_registers_four_providers_and_supports_borrowed_lookup() {
     let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(MonoInstant::ZERO));
     let binance: Arc<dyn MarketDataProvider> =
         Arc::new(binance_provider(Arc::clone(&clock)).expect("Binance provider"));
     let hyperliquid: Arc<dyn MarketDataProvider> =
         Arc::new(hyperliquid_provider(Arc::clone(&clock)).expect("Hyperliquid provider"));
-    let okx: Arc<dyn MarketDataProvider> = Arc::new(okx_provider(clock).expect("OKX provider"));
+    let okx: Arc<dyn MarketDataProvider> =
+        Arc::new(okx_provider(Arc::clone(&clock)).expect("OKX provider"));
+    let bybit: Arc<dyn MarketDataProvider> =
+        Arc::new(bybit_provider(clock).expect("Bybit provider"));
     let registry = ProviderRegistry::new([
         Arc::clone(&binance),
         Arc::clone(&hyperliquid),
         Arc::clone(&okx),
+        Arc::clone(&bybit),
     ])
     .expect("unique providers");
-    assert!(Arc::ptr_eq(
-        &registry.get(&ProviderId::new("binance").unwrap()).unwrap(),
-        &binance
-    ));
-    assert!(Arc::ptr_eq(
-        &registry
-            .get(&ProviderId::new("hyperliquid").unwrap())
-            .unwrap(),
-        &hyperliquid
-    ));
-    assert!(Arc::ptr_eq(
-        &registry.get(&ProviderId::new("okx").unwrap()).unwrap(),
-        &okx
-    ));
+    for (id, provider) in [
+        ("binance", &binance),
+        ("hyperliquid", &hyperliquid),
+        ("okx", &okx),
+        ("bybit", &bybit),
+    ] {
+        assert!(Arc::ptr_eq(
+            &registry.get(&ProviderId::new(id).unwrap()).unwrap(),
+            provider
+        ));
+    }
 }
 
 #[test]
@@ -269,23 +287,6 @@ fn registry_rejects_duplicate_ids_and_accepts_an_ordinary_test_provider() {
         &first,
     ));
     drop((first_gate_tx, duplicate_gate_tx));
-}
-
-#[test]
-fn canonicalization_metadata_does_not_register_an_unimplemented_transport() {
-    let registry = ProviderRegistry::new(std::iter::empty::<Arc<dyn MarketDataProvider>>())
-        .expect("empty registry");
-    let bybit_id = ProviderId::new("bybit").expect("provider id");
-    let specification = InstrumentSpec::new(bybit_id.clone(), "btc", None::<String>)
-        .expect("known provider specification");
-    let instrument = canonicalize_instrument(&specification).expect("metadata canonicalization");
-    assert_eq!(instrument.quote(), "USDT");
-    assert!(matches!(
-        registry.get(&bybit_id),
-        Err(ProviderError::Configuration(
-            "unsupported market-data provider"
-        ))
-    ));
 }
 
 #[tokio::test]
