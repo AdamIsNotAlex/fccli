@@ -171,7 +171,7 @@ impl Cli {
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum CanonicalizationError {
     #[error(
-        "provider `{provider}` has no default-quote rule; use one of `binance`, `okx`, `bybit`, `coinbase`, `kraken`, or `hyperliquid` (lowercase)"
+        "provider `{provider}` has no default-quote rule; use one of `binance`, `okx`, `bybit`, `bitget`, `coinbase`, `kraken`, or `hyperliquid` (lowercase)"
     )]
     UnsupportedProvider { provider: ProviderId },
 
@@ -189,7 +189,7 @@ pub enum CanonicalizationError {
 /// Canonicalization metadata only. Presence here is not a registered transport.
 fn default_quote_for(provider: &ProviderId) -> Option<&'static str> {
     match provider.as_str() {
-        "binance" | "okx" | "bybit" => Some("USDT"),
+        "binance" | "okx" | "bybit" | "bitget" => Some("USDT"),
         "coinbase" | "kraken" => Some("USD"),
         "hyperliquid" => Some("USDC"),
         _ => None,
