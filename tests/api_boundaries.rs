@@ -274,6 +274,25 @@ fn test_transport_cannot_construct_or_connect_bybit_production_transport() {
         r#"fn main() { let _ = fccli::provider::bybit::connect_websocket(); }"#,
     );
 }
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_or_connect_bitget_production_transport() {
+    assert_constructor_is_compiled_out(
+        "test-cannot-use-bitget-production-rest",
+        "test-transport",
+        "BitgetProvider",
+        "new",
+        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bitget::BitgetProvider}; fn main() { let _ = BitgetProvider::new(Arc::new(SystemClock)); }"#,
+    );
+    assert_function_is_compiled_out(
+        "test-cannot-use-bitget-production-websocket",
+        "test-transport",
+        "bitget",
+        "connect_websocket",
+        r#"fn main() { let _ = fccli::provider::bitget::connect_websocket(); }"#,
+    );
+}
+
 #[cfg(feature = "production-transport")]
 #[test]
 fn production_transport_cannot_use_the_loopback_test_constructor() {
@@ -350,6 +369,25 @@ fn production_transport_cannot_construct_or_connect_bybit_test_transport() {
         r#"fn main() { let _ = fccli::provider::bybit::connect_test_websocket(); }"#,
     );
 }
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_construct_or_connect_bitget_test_transport() {
+    assert_constructor_is_compiled_out(
+        "production-cannot-use-bitget-test-rest",
+        "production-transport",
+        "BitgetProvider",
+        "new_test",
+        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bitget::BitgetProvider}; fn main() { let _ = BitgetProvider::new_test("http://127.0.0.1:1", Arc::new(SystemClock)); }"#,
+    );
+    assert_function_is_compiled_out(
+        "production-cannot-use-bitget-test-websocket",
+        "production-transport",
+        "bitget",
+        "connect_test_websocket",
+        r#"fn main() { let _ = fccli::provider::bitget::connect_test_websocket(); }"#,
+    );
+}
+
 fn assert_registry_associated_function_is_absent(
     fixture_name: &str,
     forbidden_function: &str,

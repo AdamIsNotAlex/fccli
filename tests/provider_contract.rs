@@ -19,8 +19,8 @@ use fccli::{
         ProviderFuture, ProviderRegistry, RateGateSnapshot, RateGateState, ReconcileAck,
         ReconcileAckPublishError, ReconcileAckUpdate, ReconcileExpectation,
         ReconcileExpectationError, WatermarkUpdate, accepted_watermark_channel,
-        binance::BinanceProvider, bybit::BybitProvider, hyperliquid::HyperliquidProvider,
-        okx::OkxProvider, reconcile_ack_channel,
+        binance::BinanceProvider, bitget::BitgetProvider, bybit::BybitProvider,
+        hyperliquid::HyperliquidProvider, okx::OkxProvider, reconcile_ack_channel,
     },
 };
 use futures_util::{StreamExt, stream};
@@ -89,6 +89,15 @@ fn bybit_provider(clock: Arc<dyn Clock>) -> Result<BybitProvider, ProviderError>
 #[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
 fn bybit_provider(clock: Arc<dyn Clock>) -> Result<BybitProvider, ProviderError> {
     BybitProvider::new_test("http://127.0.0.1:1", clock)
+}
+#[cfg(all(feature = "production-transport", not(feature = "test-transport")))]
+fn bitget_provider(clock: Arc<dyn Clock>) -> Result<BitgetProvider, ProviderError> {
+    BitgetProvider::new(clock)
+}
+
+#[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
+fn bitget_provider(clock: Arc<dyn Clock>) -> Result<BitgetProvider, ProviderError> {
+    BitgetProvider::new_test("http://127.0.0.1:1", clock)
 }
 
 #[derive(Clone)]
@@ -224,10 +233,17 @@ fn real_provider_capabilities_match_public_support_contract() {
     assert!(!bybit.timeframes.contains(&Timeframe::Hour8));
     assert!(!bybit.timeframes.contains(&Timeframe::Day3));
     assert!(bybit.timeframes.contains(&Timeframe::Hour6));
+    let bitget =
+        bitget_provider(Arc::new(ManualClock::new(MonoInstant::ZERO))).expect("Bitget provider");
+    let bitget = bitget.capabilities();
+    assert_eq!(bitget.history_page_limit, 200);
+    assert!(!bitget.timeframes.contains(&Timeframe::Minute3));
+    assert!(!bitget.timeframes.contains(&Timeframe::Hour2));
+    assert!(bitget.timeframes.contains(&Timeframe::Day3));
 }
 
 #[test]
-fn registry_registers_four_providers_and_supports_borrowed_lookup() {
+fn registry_registers_five_providers_and_supports_borrowed_lookup() {
     let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(MonoInstant::ZERO));
     let binance: Arc<dyn MarketDataProvider> =
         Arc::new(binance_provider(Arc::clone(&clock)).expect("Binance provider"));
@@ -236,12 +252,15 @@ fn registry_registers_four_providers_and_supports_borrowed_lookup() {
     let okx: Arc<dyn MarketDataProvider> =
         Arc::new(okx_provider(Arc::clone(&clock)).expect("OKX provider"));
     let bybit: Arc<dyn MarketDataProvider> =
-        Arc::new(bybit_provider(clock).expect("Bybit provider"));
+        Arc::new(bybit_provider(Arc::clone(&clock)).expect("Bybit provider"));
+    let bitget: Arc<dyn MarketDataProvider> =
+        Arc::new(bitget_provider(clock).expect("Bitget provider"));
     let registry = ProviderRegistry::new([
         Arc::clone(&binance),
         Arc::clone(&hyperliquid),
         Arc::clone(&okx),
         Arc::clone(&bybit),
+        Arc::clone(&bitget),
     ])
     .expect("unique providers");
     for (id, provider) in [
@@ -249,6 +268,7 @@ fn registry_registers_four_providers_and_supports_borrowed_lookup() {
         ("hyperliquid", &hyperliquid),
         ("okx", &okx),
         ("bybit", &bybit),
+        ("bitget", &bitget),
     ] {
         assert!(Arc::ptr_eq(
             &registry.get(&ProviderId::new(id).unwrap()).unwrap(),
