@@ -21,7 +21,8 @@ pub use super::runtime::websocket::{
     WS_WRITE_BUFFER_SIZE, WsConfig, flush_raw_websocket, read_raw_websocket, send_raw_websocket,
 };
 pub use super::{
-    binance::BinanceDecoded, bybit::BybitDecoded, hyperliquid::HyperliquidDecoded, okx::OkxDecoded,
+    binance::BinanceDecoded, bitget::BitgetDecoded, bybit::BybitDecoded,
+    hyperliquid::HyperliquidDecoded, okx::OkxDecoded,
 };
 
 pub fn validate_loopback_websocket_base(

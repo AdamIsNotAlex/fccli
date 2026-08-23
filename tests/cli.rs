@@ -616,7 +616,7 @@ fn help_version_and_command_rendering_are_library_only_and_stable() {
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
     let help = help.to_string();
     for expected in [
-        "Render Binance, Bybit, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
+        "Render Binance, Bitget, Bybit, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
         "Usage: fccli [OPTIONS] [INSTRUMENT] [TIMEFRAME]",
         "-i, --interactive",
         "default: binance:btc",
@@ -624,6 +624,7 @@ fn help_version_and_command_rendering_are_library_only_and_stable() {
         "fccli binance:btc/usdc 1h",
         "fccli btc.p",
         "fccli bybit:btc 1h",
+        "fccli bitget:btc 1h",
     ] {
         assert!(help.contains(expected), "missing {expected:?} in:\n{help}");
     }
@@ -800,4 +801,12 @@ fn help_lists_okx_spot_and_perpetual_examples() {
     assert!(rendered.contains("OKX"), "{rendered}");
     assert!(rendered.contains("okx:btc 1h"), "{rendered}");
     assert!(rendered.contains("okx:btc.p 15m"), "{rendered}");
+}
+
+#[test]
+fn help_lists_bitget_spot_and_perpetual_examples() {
+    let rendered = Cli::command().render_long_help().to_string();
+    assert!(rendered.contains("Bitget"), "{rendered}");
+    assert!(rendered.contains("bitget:btc 1h"), "{rendered}");
+    assert!(rendered.contains("bitget:eth/usdc.p 15m"), "{rendered}");
 }

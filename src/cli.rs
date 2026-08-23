@@ -93,11 +93,11 @@ pub struct Cli {
 #[command(
     name = "fccli",
     version,
-    about = "Render Binance, Bybit, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
-    after_help = "Examples:\n  fccli\n  fccli eth\n  fccli btc h\n  fccli btc.p\n  fccli binance:btc/usdc 1h\n  fccli bybit:btc 1h\n  fccli bybit:eth/usdc.p 15m\n  fccli hyperliquid:btc.p 1h\n  fccli okx:btc 1h\n  fccli okx:btc.p 15m\n  fccli BTCUSDT.p M --interactive"
+    about = "Render Binance, Bitget, Bybit, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
+    after_help = "Examples:\n  fccli\n  fccli eth\n  fccli btc h\n  fccli btc.p\n  fccli binance:btc/usdc 1h\n  fccli bitget:btc 1h\n  fccli bitget:eth/usdc.p 15m\n  fccli bybit:btc 1h\n  fccli bybit:eth/usdc.p 15m\n  fccli hyperliquid:btc.p 1h\n  fccli okx:btc 1h\n  fccli okx:btc.p 15m\n  fccli BTCUSDT.p M --interactive"
 )]
 struct RawCli {
-    /// Instrument as ASSET, BASE/QUOTE, BASE-QUOTE, PROVIDER:INSTRUMENT, or hyperliquid:<dex>:<coin>.p; trailing .p selects perpetual (default: binance:btc). Providers: binance, bybit, hyperliquid, okx
+    /// Instrument as ASSET, BASE/QUOTE, BASE-QUOTE, PROVIDER:INSTRUMENT, or hyperliquid:<dex>:<coin>.p; trailing .p selects perpetual (default: binance:btc). Providers: binance, bitget, bybit, hyperliquid, okx
     #[arg(value_name = "INSTRUMENT")]
     instrument: Option<String>,
 

@@ -1,6 +1,6 @@
 # fccli
 
-Terminal candlestick charts for Binance, Bybit, Hyperliquid, and OKX Spot and Perpetual markets.
+Terminal candlestick charts for Binance, Bitget, Bybit, Hyperliquid, and OKX Spot and Perpetual markets.
 
 _Example: `fccli btc 1h`_
 
@@ -37,11 +37,14 @@ fccli hyperliquid:xyz:XYZ100.p 15m
 fccli okx:btc 1h
 fccli okx:btc.p 15m
 fccli bybit:btc 1h
+fccli bitget:btc 1h
+fccli bitget:btc.p 15m
+fccli bitget:eth/usdc.p 1h
 fccli bybit:btc.p 15m
 fccli bybit:eth/usdc.p 1h
 ```
 
-An instrument may be an asset (`btc`, quoted in the selected provider's default), pair (`btc/usdc` or `btc-usdt`), concatenated symbol (`BTCUSDT`), or provider-prefixed pair (`binance:btc/usdc`). Append `.p` (or `.P`) to select perpetual instead of Spot. Bybit uses `BASEQUOTE` for Spot and USDT linear perpetuals; USDC perpetuals display as `BASE/USDC` but use the native `BASEPERP` wire symbol. OKX uses native `BASE-QUOTE` Spot identifiers and `BASE-QUOTE-SWAP` perpetual identifiers. On Hyperliquid, `hyperliquid:btc` is remapped UBTC/USDC spot and `hyperliquid:btc.p` is the BTC perpetual; HIP-3 builder DEX perps use `hyperliquid:<dex>:<coin>.p`. Bare assets default to `USDT` on Binance, OKX, and Bybit; `USD` on Coinbase and Kraken; and `USDC` on Hyperliquid. The startup provider remains Binance. Hyperliquid rejects `1s` and `6h`; OKX rejects `8h`; Bybit rejects `1s`, `8h`, and `3d`.
+An instrument may be an asset (`btc`, quoted in the selected provider's default), pair (`btc/usdc` or `btc-usdt`), concatenated symbol (`BTCUSDT`), or provider-prefixed pair (`binance:btc/usdc`). Append `.p` (or `.P`) to select perpetual instead of Spot. Bitget uses `BASEQUOTE` wire symbols for Spot and for both USDT and USDC perpetuals, with perpetual product types selected separately as `USDT-FUTURES` or `USDC-FUTURES`. Bybit uses `BASEQUOTE` for Spot and USDT linear perpetuals; USDC perpetuals display as `BASE/USDC` but use the native `BASEPERP` wire symbol. OKX uses native `BASE-QUOTE` Spot identifiers and `BASE-QUOTE-SWAP` perpetual identifiers. On Hyperliquid, `hyperliquid:btc` is remapped UBTC/USDC spot and `hyperliquid:btc.p` is the BTC perpetual; HIP-3 builder DEX perps use `hyperliquid:<dex>:<coin>.p`. Bare assets default to `USDT` on Binance, Bitget, OKX, and Bybit; `USD` on Coinbase and Kraken; and `USDC` on Hyperliquid. Provider capability checks reject canonical timeframes that a selected transport does not support.
 
 Supported canonical timeframes: `1s`, `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`. The unit-only aliases `s`, `m`, `h`, `d`, `w`, and `M` mean one unit. Timeframes are case-sensitive: `m` is one minute and `M` is one month.
 
