@@ -1,6 +1,7 @@
 //! Provider-neutral market-data interfaces and ownership primitives.
 
 pub mod binance;
+pub mod bitget;
 pub mod bybit;
 pub mod hyperliquid;
 pub mod okx;
