@@ -1097,10 +1097,15 @@ impl App {
             self.status_detail = Some(error);
             self.dirty = true;
         }
+        let mut latest_connection_status = None;
         for (_, status) in epoch.status_events {
             self.connection_status = status;
+            latest_connection_status = Some(status);
             self.refresh_display_status();
             self.dirty = true;
+        }
+        if latest_connection_status == Some(ConnectionStatus::Connected) {
+            self.status_detail = None;
         }
 
         // Bucket 4: history source FIFO, before every simultaneous live data mutation.

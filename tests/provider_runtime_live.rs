@@ -1378,12 +1378,22 @@ async fn reconnect_invalidates_an_actually_queued_generation_event() {
         .expect("queued candle");
     tokio::task::yield_now().await;
     harness.socket_senders[0]
-        .send(Ok(LiveSocketEvent::ReconnectRequested))
-        .expect("reconnect");
+        .send(Ok(LiveSocketEvent::ProtocolViolation(
+            "invalid WebSocket framing",
+        )))
+        .expect("protocol violation");
     invalidated.notified().await;
-    assert!(
-        matches!(event(&mut feed).await, MarketEvent::RecoverableError { generation: Some(actual), .. } if actual == generation)
-    );
+    assert!(matches!(
+        event(&mut feed).await,
+        MarketEvent::RecoverableError {
+            generation: Some(actual),
+            error: ProviderError::Protocol {
+                detail: "invalid WebSocket framing",
+                ..
+            },
+            ..
+        } if actual == generation
+    ));
     assert_eq!(
         event(&mut feed).await,
         MarketEvent::Status {
