@@ -3003,7 +3003,10 @@ async fn scenario_history_coordinator_preserves_inspected_view() {
                 }),
                 Ok(MarketEvent::RecoverableError {
                     generation: Some(generation),
-                    error: ProviderError::QueueSaturated,
+                    error: ProviderError::Protocol {
+                        context: ErrorContext::operation(ErrorOperation::WebSocket),
+                        detail: "invalid WebSocket framing",
+                    },
                     rate_gate_deadline: Some(MonoInstant::from_nanos(30)),
                 }),
                 Ok(MarketEvent::Status {
@@ -3140,6 +3143,18 @@ async fn scenario_history_coordinator_preserves_inspected_view() {
                 && !signature.2
                 && signature.3 == inspected.3),
         "status, reconnect, rate-limit, and history epochs must preserve paused/manual-Y inspected viewport anchors"
+    );
+    let recovered = observations
+        .iter()
+        .rev()
+        .find(|observation| {
+            observation.stop.is_none()
+                && observation.snapshot.display_status == DisplayStatus::Connected
+        })
+        .expect("a healthy connected state after recovery");
+    assert!(
+        recovered.snapshot.status_detail.is_none(),
+        "a successful reconnect must clear the recoverable protocol failure"
     );
 }
 
