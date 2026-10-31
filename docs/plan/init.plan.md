@@ -119,7 +119,7 @@ fccli binance:btc 1d --interactive
 | `ratatui` | `=0.30.2` | `default-features = false`, `crossterm_0_29`；布局、Buffer、后端、TestBackend |
 | `crossterm` | `=0.29.0` | 默认跨平台能力 + `event-stream`；键盘、鼠标、resize、终端模式 |
 | `clap` | `=4.6.6` | derive CLI 和参数校验 |
-| `tokio` | `=1.53.1` | `macros`, `rt-multi-thread`, `sync`, `time`, `net` |
+| `tokio` | `=1.53.3` | `macros`, `rt-multi-thread`, `sync`, `time`, `net` |
 | `reqwest` | `=0.13.4` | `default-features = false`, `json`, `query`, `rustls`；确定性的 Rustls REST 客户端 |
 | `tokio-tungstenite` | `=0.30.0` | `connect`, `rustls-tls-native-roots`；生产 WS 与本地 WS harness |
 | `futures-util` | `=0.3.33` | `default-features = false`, `std`, `sink`；`StreamExt`/`SinkExt`、boxed future/stream |
