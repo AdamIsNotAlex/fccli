@@ -625,6 +625,9 @@ fn help_version_and_command_rendering_are_library_only_and_stable() {
         "fccli btc.p",
         "fccli bybit:btc 1h",
         "fccli bitget:btc 1h",
+        "hyperliquid (alias: hl)",
+        "fccli hyperliquid:btc.p 1h",
+        "fccli hl:hype 1h",
     ] {
         assert!(help.contains(expected), "missing {expected:?} in:\n{help}");
     }
@@ -793,6 +796,64 @@ fn hyperliquid_hip3_without_perp_suffix_is_rejected() {
         "{rendered}"
     );
     assert!(!rendered.contains("XYZ100"), "{rendered}");
+}
+
+#[test]
+fn hyperliquid_alias_matches_long_prefix_at_startup_and_in_market_switches() {
+    for (symbol, quote) in [
+        ("hype", "USDC"),
+        ("hype/usdc", "USDC"),
+        ("btc/usdt", "USDT"),
+        ("@107", "USDC"),
+        ("btc.p", "USDC"),
+        ("XYZ:xyz100.P", "USDC"),
+    ] {
+        let short = format!("hl:{symbol}");
+        let long = format!("hyperliquid:{symbol}");
+        let startup = parse(&short, "15m");
+        let canonical = parse(&long, "15m");
+        assert_eq!(startup.instrument(), canonical.instrument(), "{short}");
+        assert_eq!(startup.instrument().provider().as_str(), "hyperliquid");
+        let local = canonicalize_instrument(startup.instrument()).expect("local instrument");
+        assert_eq!(local.quote(), quote, "{short}");
+
+        let switch = parse_market_target(&format!("{short} 15m")).expect("switch target");
+        let canonical_switch = parse_market_target(&format!("{long} 15m")).expect("switch target");
+        assert_eq!(switch, canonical_switch, "{short}");
+        assert_eq!(&switch.instrument, startup.instrument(), "{short}");
+        assert_eq!(switch.timeframe, startup.timeframe(), "{short}");
+    }
+}
+
+#[test]
+fn hyperliquid_alias_preserves_validation_and_is_lowercase_only() {
+    for symbol in [
+        "",
+        "@107.p",
+        "@x",
+        "xyz:XYZ100",
+        "xyz:XYZ100:extra.p",
+        "btc/",
+    ] {
+        let short = format!("hl:{symbol}");
+        let long = format!("hyperliquid:{symbol}");
+        let startup = Cli::try_parse_from(["fccli", &short]).expect_err("invalid alias target");
+        let canonical = Cli::try_parse_from(["fccli", &long]).expect_err("invalid long target");
+        assert_eq!(startup.kind(), ErrorKind::ValueValidation, "{short}");
+        assert_eq!(startup.to_string(), canonical.to_string(), "{short}");
+        let switch = parse_market_target(&short).expect_err("invalid alias switch");
+        let canonical_switch = parse_market_target(&long).expect_err("invalid long switch");
+        assert_eq!(switch, canonical_switch, "{short}");
+    }
+
+    for prefix in ["HL", "Hl", "hL"] {
+        let target = parse_market_target(&format!("{prefix}:hype")).expect("valid provider syntax");
+        assert_eq!(target.instrument.provider().as_str(), prefix);
+        assert!(matches!(
+            canonicalize_instrument(&target.instrument),
+            Err(CanonicalizationError::UnsupportedProvider { .. })
+        ));
+    }
 }
 
 #[test]

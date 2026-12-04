@@ -94,10 +94,10 @@ pub struct Cli {
     name = "fccli",
     version,
     about = "Render Binance, Bitget, Bybit, Hyperliquid, and OKX Spot and Perpetual candlestick charts",
-    after_help = "Examples:\n  fccli\n  fccli eth\n  fccli btc h\n  fccli btc.p\n  fccli binance:btc/usdc 1h\n  fccli bitget:btc 1h\n  fccli bitget:eth/usdc.p 15m\n  fccli bybit:btc 1h\n  fccli bybit:eth/usdc.p 15m\n  fccli hyperliquid:btc.p 1h\n  fccli okx:btc 1h\n  fccli okx:btc.p 15m\n  fccli BTCUSDT.p M --interactive"
+    after_help = "Examples:\n  fccli\n  fccli eth\n  fccli btc h\n  fccli btc.p\n  fccli binance:btc/usdc 1h\n  fccli bitget:btc 1h\n  fccli bitget:eth/usdc.p 15m\n  fccli bybit:btc 1h\n  fccli bybit:eth/usdc.p 15m\n  fccli hyperliquid:btc.p 1h\n  fccli hl:hype 1h\n  fccli okx:btc 1h\n  fccli okx:btc.p 15m\n  fccli BTCUSDT.p M --interactive"
 )]
 struct RawCli {
-    /// Instrument as ASSET, BASE/QUOTE, BASE-QUOTE, PROVIDER:INSTRUMENT, or hyperliquid:<dex>:<coin>.p; trailing .p selects perpetual (default: binance:btc). Providers: binance, bitget, bybit, hyperliquid, okx
+    /// Instrument as ASSET, BASE/QUOTE, BASE-QUOTE, PROVIDER:INSTRUMENT, or hyperliquid:<dex>:<coin>.p; trailing .p selects perpetual (default: binance:btc). Providers: binance, bitget, bybit, hyperliquid (alias: hl), okx
     #[arg(value_name = "INSTRUMENT")]
     instrument: Option<String>,
 
@@ -329,6 +329,7 @@ fn split_provider(value: &str) -> Result<(ProviderId, &str), TargetParseError> {
             value,
         ));
     };
+    let first = if first == "hl" { "hyperliquid" } else { first };
     if first.len() > MAX_PROVIDER_SYMBOL_LEN {
         return Err(TargetParseError::InvalidProvider);
     }
