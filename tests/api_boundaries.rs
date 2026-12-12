@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -33,24 +33,50 @@ impl CompileFixture {
             .collect::<Vec<_>>()
             .join(", ");
         let manifest = format!(
-            "[package]\nname = {package_name:?}\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nfccli = {{ path = {dependency_path}, default-features = false, features = [{features}] }}\n"
+            r#"[package]
+name = {package_name:?}
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies.fccli]
+path = {dependency_path}
+default-features = false
+features = [{features}]
+"#
         );
         fs::write(root.join("Cargo.toml"), manifest).expect("write compile fixture manifest");
+        // A fresh dependency resolution can fail before rustc sees the API
+        // (e.g. a pinned version was yanked). Seed the same versions that
+        // the parent build fetched. Cargo adds just the local fixture offline.
+        fs::write(root.join("Cargo.lock"), include_bytes!("../Cargo.lock"))
+            .expect("seed compile fixture with the project lockfile");
         fs::write(root.join("src/main.rs"), source).expect("write compile fixture source");
 
         Self { root }
     }
 
-    fn check(&self) -> Output {
+    // All fixtures are independent crates, with fresh manifests and sources.
+    // Share only Cargo's build cache under this integration target. Keeping it
+    // separate from the parent build avoids nesting its target-directory lock.
+    #[track_caller]
+    fn compile_error(&self) -> String {
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-boundaries");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        Command::new(cargo)
+        let output = Command::new(cargo)
             .arg("check")
             .arg("--quiet")
             .arg("--offline")
-            .env("CARGO_TARGET_DIR", self.root.join("target"))
+            .env("CARGO_TARGET_DIR", target)
             .current_dir(&self.root)
             .output()
-            .expect("run compile fixture")
+            .expect("run compile fixture");
+        assert!(
+            !output.status.success(),
+            "forbidden API compiled in {}",
+            self.root.display()
+        );
+        String::from_utf8_lossy(&output.stderr).into_owned()
     }
 }
 
@@ -64,84 +90,182 @@ fn toml_string(path: &Path) -> String {
     format!("{:?}", path.to_string_lossy())
 }
 
-fn assert_constructor_is_compiled_out(
-    fixture_name: &str,
-    dependency_feature: &str,
-    provider_type: &str,
-    forbidden_constructor: &str,
-    source: &str,
-) {
-    let fixture = CompileFixture::new(fixture_name, dependency_feature, source);
-    let output = fixture.check();
-    assert!(
-        !output.status.success(),
-        "the forbidden {forbidden_constructor} constructor compiled under {dependency_feature}"
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let provider_diagnostic = format!("for struct `{provider_type}`");
-    let named_constructor = format!("`{forbidden_constructor}`");
-    let matching_diagnostic = stderr.match_indices("error[E0599]").any(|(start, _)| {
-        let diagnostic_tail = &stderr[start..];
-        let end = [
-            diagnostic_tail.find("\n\n"),
-            diagnostic_tail.find("\nnote:"),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(diagnostic_tail.len());
-        let diagnostic = &diagnostic_tail[..end];
-
-        (diagnostic.contains("no function or associated item named")
-            || diagnostic.contains("no associated function or constant named"))
-            && diagnostic.contains(&named_constructor)
-            && diagnostic.contains(&provider_diagnostic)
-    });
-    assert!(
-        matching_diagnostic,
-        "fixture failed for a reason other than the missing {forbidden_constructor} constructor on {provider_type}:\n{stderr}"
-    );
+// Match the code and the missing item in the same primary diagnostic.
+// Notes can name other gated items, especially in the combined fixture.
+fn diagnostics<'a>(stderr: &'a str, code: &'static str) -> impl Iterator<Item = &'a str> {
+    stderr.match_indices(code).map(|(start, _)| {
+        let tail = &stderr[start..];
+        let end = [tail.find("\n\n"), tail.find("\nnote:")]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(tail.len());
+        &tail[..end]
+    })
 }
 
-fn assert_function_is_compiled_out(
+#[track_caller]
+fn assert_missing_associated_function(stderr: &str, ty: &str, name: &str) {
+    let owner = format!("for struct `{ty}`");
+    let symbol = format!("`{name}`");
+    let missing = diagnostics(stderr, "error[E0599]").any(|diagnostic| {
+        let no_function = diagnostic.contains("no function or associated item named")
+            || diagnostic.contains("no associated function or constant named");
+        no_function && diagnostic.contains(&owner) && diagnostic.contains(&symbol)
+    });
+    assert!(missing, "missing diagnostic for {ty}::{name}\n{stderr}");
+}
+
+#[track_caller]
+fn assert_missing_function(stderr: &str, module: &str, name: &str) {
+    let owner = format!("in module `fccli::provider::{module}`");
+    let symbol = format!("`{name}`");
+    let missing = diagnostics(stderr, "error[E0425]").any(|diagnostic| {
+        diagnostic.contains("cannot find function")
+            && diagnostic.contains(&symbol)
+            && diagnostic.contains(&owner)
+    });
+    assert!(missing, "missing diagnostic for {module}::{name}\n{stderr}");
+}
+
+#[cfg(feature = "test-transport")]
+const FEATURE: &str = "test-transport";
+#[cfg(feature = "production-transport")]
+const FEATURE: &str = "production-transport";
+
+#[track_caller]
+fn check_constructor(provider: &str) {
+    let module = provider.to_ascii_lowercase();
+    let ty = format!("{provider}Provider");
+    #[cfg(feature = "test-transport")]
+    let (constructor, args) = ("new", "Arc::new(SystemClock)");
+    #[cfg(feature = "production-transport")]
+    let (constructor, args) = ("new_test", r#""http://127.0.0.1:1", Arc::new(SystemClock)"#);
+    let source = format!(
+        r#"
+use std::sync::Arc;
+use fccli::{{clock::SystemClock, provider::{module}::{ty}}};
+fn main() {{ let _ = {ty}::{constructor}({args}); }}
+"#
+    );
+    let fixture = CompileFixture::new(&format!("{module}-rest"), FEATURE, &source);
+    assert_missing_associated_function(&fixture.compile_error(), &ty, constructor);
+}
+
+#[track_caller]
+fn check_websocket(provider: &str) {
+    let module = provider.to_ascii_lowercase();
+    #[cfg(feature = "test-transport")]
+    let (connector, url) = ("connect_websocket", "websocket_url");
+    #[cfg(feature = "production-transport")]
+    let (connector, url) = ("connect_test_websocket", "test_websocket_url");
+    let source = format!(
+        r#"
+fn main() {{
+    let _ = fccli::provider::{module}::{connector}();
+    let _ = fccli::provider::{module}::{url}();
+}}
+"#
+    );
+    let fixture = CompileFixture::new(&format!("{module}-websocket"), FEATURE, &source);
+    let stderr = fixture.compile_error();
+    assert_missing_function(&stderr, &module, connector);
+    assert_missing_function(&stderr, &module, url);
+}
+
+#[track_caller]
+fn check_transport(provider: &str) {
+    check_constructor(provider);
+    check_websocket(provider);
+}
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_the_production_rest_client() {
+    check_constructor("Binance");
+}
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_connect_the_production_websocket() {
+    check_websocket("Binance");
+}
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_or_connect_hyperliquid_production_transport() {
+    check_transport("Hyperliquid");
+}
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_or_connect_okx_production_transport() {
+    check_transport("Okx");
+}
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_or_connect_bybit_production_transport() {
+    check_transport("Bybit");
+}
+
+#[cfg(feature = "test-transport")]
+#[test]
+fn test_transport_cannot_construct_or_connect_bitget_production_transport() {
+    check_transport("Bitget");
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_use_the_loopback_test_constructor() {
+    check_constructor("Binance");
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_connect_the_loopback_test_websocket() {
+    check_websocket("Binance");
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_construct_or_connect_hyperliquid_test_transport() {
+    check_transport("Hyperliquid");
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_construct_or_connect_okx_test_transport() {
+    check_transport("Okx");
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_construct_or_connect_bybit_test_transport() {
+    check_transport("Bybit");
+}
+
+#[cfg(feature = "production-transport")]
+#[test]
+fn production_transport_cannot_construct_or_connect_bitget_test_transport() {
+    check_transport("Bitget");
+}
+
+#[track_caller]
+fn assert_registry_associated_function_is_absent(
     fixture_name: &str,
-    dependency_feature: &str,
-    provider_module: &str,
     forbidden_function: &str,
     source: &str,
 ) {
-    let fixture = CompileFixture::new(fixture_name, dependency_feature, source);
-    let output = fixture.check();
-    assert!(
-        !output.status.success(),
-        "the forbidden {forbidden_function} function compiled under {dependency_feature}"
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let provider_diagnostic = format!("in module `fccli::provider::{provider_module}`");
-    let named_function = format!("`{forbidden_function}`");
-    let matching_diagnostic = stderr.match_indices("error[E0425]").any(|(start, _)| {
-        let diagnostic_tail = &stderr[start..];
-        let end = [
-            diagnostic_tail.find("\n\n"),
-            diagnostic_tail.find("\nnote:"),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(diagnostic_tail.len());
-        let diagnostic = &diagnostic_tail[..end];
-
-        diagnostic.contains("cannot find function")
-            && diagnostic.contains(&named_function)
-            && diagnostic.contains(&provider_diagnostic)
-    });
-    assert!(
-        matching_diagnostic,
-        "fixture failed for a reason other than the missing {forbidden_function} function in fccli::provider::{provider_module}:\n{stderr}"
+    let fixture = CompileFixture::new(fixture_name, "test-transport", source);
+    assert_missing_associated_function(
+        &fixture.compile_error(),
+        "ProviderRegistry",
+        forbidden_function,
     );
 }
+
+#[track_caller]
 fn assert_combined_provider_boundaries_are_compiled_out(
     fixture_name: &str,
     dependency_feature: &str,
@@ -150,279 +274,9 @@ fn assert_combined_provider_boundaries_are_compiled_out(
     source: &str,
 ) {
     let fixture = CompileFixture::new(fixture_name, dependency_feature, source);
-    let output = fixture.check();
-    assert!(
-        !output.status.success(),
-        "the forbidden provider boundaries compiled under {dependency_feature}"
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let named_constructor = format!("`{forbidden_constructor}`");
-    let constructor_missing = stderr.match_indices("error[E0599]").any(|(start, _)| {
-        let diagnostic_tail = &stderr[start..];
-        let end = [
-            diagnostic_tail.find("\n\n"),
-            diagnostic_tail.find("\nnote:"),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(diagnostic_tail.len());
-        let diagnostic = &diagnostic_tail[..end];
-
-        (diagnostic.contains("no function or associated item named")
-            || diagnostic.contains("no associated function or constant named"))
-            && diagnostic.contains(&named_constructor)
-            && diagnostic.contains("for struct `BinanceProvider`")
-    });
-    let named_function = format!("`{forbidden_function}`");
-    let websocket_missing = stderr.match_indices("error[E0425]").any(|(start, _)| {
-        let diagnostic_tail = &stderr[start..];
-        let end = [
-            diagnostic_tail.find("\n\n"),
-            diagnostic_tail.find("\nnote:"),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(diagnostic_tail.len());
-        let diagnostic = &diagnostic_tail[..end];
-
-        diagnostic.contains("cannot find function")
-            && diagnostic.contains(&named_function)
-            && diagnostic.contains("in module `fccli::provider::binance`")
-    });
-    assert!(
-        constructor_missing && websocket_missing,
-        "combined fixture did not independently prove the missing {forbidden_constructor} constructor and {forbidden_function} WebSocket function:\n{stderr}"
-    );
-}
-
-#[cfg(feature = "test-transport")]
-#[test]
-fn test_transport_cannot_construct_the_production_rest_client() {
-    assert_constructor_is_compiled_out(
-        "test-cannot-use-production-rest",
-        "test-transport",
-        "BinanceProvider",
-        "new",
-        r#"
-use std::sync::Arc;
-
-use fccli::{clock::SystemClock, provider::binance::BinanceProvider};
-
-fn main() {
-    let _ = BinanceProvider::new(Arc::new(SystemClock));
-}
-"#,
-    );
-}
-
-#[cfg(feature = "test-transport")]
-#[test]
-fn test_transport_cannot_connect_the_production_websocket() {
-    assert_function_is_compiled_out(
-        "test-cannot-use-production-websocket",
-        "test-transport",
-        "binance",
-        "connect_websocket",
-        r#"
-fn main() {
-    let _ = fccli::provider::binance::connect_websocket();
-}
-"#,
-    );
-}
-#[cfg(feature = "test-transport")]
-#[test]
-fn test_transport_cannot_construct_or_connect_okx_production_transport() {
-    assert_constructor_is_compiled_out(
-        "test-cannot-use-okx-production-rest",
-        "test-transport",
-        "OkxProvider",
-        "new",
-        r#"
-use std::sync::Arc;
-use fccli::{clock::SystemClock, provider::okx::OkxProvider};
-fn main() { let _ = OkxProvider::new(Arc::new(SystemClock)); }
-"#,
-    );
-    assert_function_is_compiled_out(
-        "test-cannot-use-okx-production-websocket",
-        "test-transport",
-        "okx",
-        "connect_websocket",
-        r#"fn main() { let _ = fccli::provider::okx::connect_websocket(); }"#,
-    );
-}
-
-#[cfg(feature = "test-transport")]
-#[test]
-fn test_transport_cannot_construct_or_connect_bybit_production_transport() {
-    assert_constructor_is_compiled_out(
-        "test-cannot-use-bybit-production-rest",
-        "test-transport",
-        "BybitProvider",
-        "new",
-        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bybit::BybitProvider}; fn main() { let _ = BybitProvider::new(Arc::new(SystemClock)); }"#,
-    );
-    assert_function_is_compiled_out(
-        "test-cannot-use-bybit-production-websocket",
-        "test-transport",
-        "bybit",
-        "connect_websocket",
-        r#"fn main() { let _ = fccli::provider::bybit::connect_websocket(); }"#,
-    );
-}
-#[cfg(feature = "test-transport")]
-#[test]
-fn test_transport_cannot_construct_or_connect_bitget_production_transport() {
-    assert_constructor_is_compiled_out(
-        "test-cannot-use-bitget-production-rest",
-        "test-transport",
-        "BitgetProvider",
-        "new",
-        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bitget::BitgetProvider}; fn main() { let _ = BitgetProvider::new(Arc::new(SystemClock)); }"#,
-    );
-    assert_function_is_compiled_out(
-        "test-cannot-use-bitget-production-websocket",
-        "test-transport",
-        "bitget",
-        "connect_websocket",
-        r#"fn main() { let _ = fccli::provider::bitget::connect_websocket(); }"#,
-    );
-}
-
-#[cfg(feature = "production-transport")]
-#[test]
-fn production_transport_cannot_use_the_loopback_test_constructor() {
-    assert_constructor_is_compiled_out(
-        "production-cannot-use-loopback-rest",
-        "production-transport",
-        "BinanceProvider",
-        "new_test",
-        r#"
-use std::sync::Arc;
-
-use fccli::{clock::SystemClock, provider::binance::BinanceProvider};
-
-fn main() {
-    let _ = BinanceProvider::new_test("http://127.0.0.1:1", Arc::new(SystemClock));
-}
-"#,
-    );
-}
-
-#[cfg(feature = "production-transport")]
-#[test]
-fn production_transport_cannot_connect_the_loopback_test_websocket() {
-    assert_function_is_compiled_out(
-        "production-cannot-use-loopback-websocket",
-        "production-transport",
-        "binance",
-        "connect_test_websocket",
-        r#"
-fn main() {
-    let _ = fccli::provider::binance::connect_test_websocket();
-}
-"#,
-    );
-}
-#[cfg(feature = "production-transport")]
-#[test]
-fn production_transport_cannot_construct_or_connect_okx_test_transport() {
-    assert_constructor_is_compiled_out(
-        "production-cannot-use-okx-test-rest",
-        "production-transport",
-        "OkxProvider",
-        "new_test",
-        r#"
-use std::sync::Arc;
-use fccli::{clock::SystemClock, provider::okx::OkxProvider};
-fn main() { let _ = OkxProvider::new_test("http://127.0.0.1:1", Arc::new(SystemClock)); }
-"#,
-    );
-    assert_function_is_compiled_out(
-        "production-cannot-use-okx-test-websocket",
-        "production-transport",
-        "okx",
-        "connect_test_websocket",
-        r#"fn main() { let _ = fccli::provider::okx::connect_test_websocket(); }"#,
-    );
-}
-
-#[cfg(feature = "production-transport")]
-#[test]
-fn production_transport_cannot_construct_or_connect_bybit_test_transport() {
-    assert_constructor_is_compiled_out(
-        "production-cannot-use-bybit-test-rest",
-        "production-transport",
-        "BybitProvider",
-        "new_test",
-        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bybit::BybitProvider}; fn main() { let _ = BybitProvider::new_test("http://127.0.0.1:1", Arc::new(SystemClock)); }"#,
-    );
-    assert_function_is_compiled_out(
-        "production-cannot-use-bybit-test-websocket",
-        "production-transport",
-        "bybit",
-        "connect_test_websocket",
-        r#"fn main() { let _ = fccli::provider::bybit::connect_test_websocket(); }"#,
-    );
-}
-#[cfg(feature = "production-transport")]
-#[test]
-fn production_transport_cannot_construct_or_connect_bitget_test_transport() {
-    assert_constructor_is_compiled_out(
-        "production-cannot-use-bitget-test-rest",
-        "production-transport",
-        "BitgetProvider",
-        "new_test",
-        r#"use std::sync::Arc; use fccli::{clock::SystemClock, provider::bitget::BitgetProvider}; fn main() { let _ = BitgetProvider::new_test("http://127.0.0.1:1", Arc::new(SystemClock)); }"#,
-    );
-    assert_function_is_compiled_out(
-        "production-cannot-use-bitget-test-websocket",
-        "production-transport",
-        "bitget",
-        "connect_test_websocket",
-        r#"fn main() { let _ = fccli::provider::bitget::connect_test_websocket(); }"#,
-    );
-}
-
-fn assert_registry_associated_function_is_absent(
-    fixture_name: &str,
-    forbidden_function: &str,
-    source: &str,
-) {
-    let fixture = CompileFixture::new(fixture_name, "test-transport", source);
-    let output = fixture.check();
-    assert!(
-        !output.status.success(),
-        "provider-specific registry function {forbidden_function} compiled"
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let named_function = format!("`{forbidden_function}`");
-    let matching_diagnostic = stderr.match_indices("error[E0599]").any(|(start, _)| {
-        let diagnostic_tail = &stderr[start..];
-        let end = [
-            diagnostic_tail.find("\n\n"),
-            diagnostic_tail.find("\nnote:"),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(diagnostic_tail.len());
-        let diagnostic = &diagnostic_tail[..end];
-
-        (diagnostic.contains("no function or associated item named")
-            || diagnostic.contains("no associated function or constant named"))
-            && diagnostic.contains(&named_function)
-            && diagnostic.contains("for struct `ProviderRegistry`")
-    });
-    assert!(
-        matching_diagnostic,
-        "fixture failed for a reason other than the absent ProviderRegistry::{forbidden_function} associated function:\n{stderr}"
-    );
+    let stderr = fixture.compile_error();
+    assert_missing_associated_function(&stderr, "BinanceProvider", forbidden_constructor);
+    assert_missing_function(&stderr, "binance", forbidden_function);
 }
 
 #[test]
@@ -443,12 +297,7 @@ fn main() {
 }
 "#,
     );
-    let output = fixture.check();
-    assert!(
-        !output.status.success(),
-        "provider-specific accessor compiled"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = fixture.compile_error();
     assert!(
         stderr.contains("error[E0599]")
             && stderr.contains("no method named `binance`")
@@ -542,13 +391,7 @@ fn mutually_exclusive_transports_emit_only_the_dedicated_compile_error() {
         &["production-transport", "test-transport"],
         "fn main() {}\n",
     );
-    let output = fixture.check();
-    assert!(
-        !output.status.success(),
-        "mutually exclusive transport features unexpectedly compiled"
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = fixture.compile_error();
     let dedicated = "features `test-transport` and `production-transport` are mutually exclusive";
     assert!(
         stderr.contains(dedicated),

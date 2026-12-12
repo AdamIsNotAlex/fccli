@@ -11,7 +11,7 @@ _Example: `fccli btc 1h`_
 Requires Rust 1.96 or newer.
 
 ```sh
-cargo install --git https://github.com/AdamIsNotAlex/fccli
+cargo install --locked --git https://github.com/AdamIsNotAlex/fccli
 ```
 
 ## Usage
@@ -84,3 +84,8 @@ Command-line editing supports `Backspace`, `Delete`, `←`, `→`, `Home`, and `
 command entry without quitting; `Ctrl-C` and `Ctrl-D` always quit.
 
 Run `fccli --help` for command-line help.
+
+## Development
+
+See the [architecture guide](docs/architecture.md) for the snapshot and live data paths,
+market switching, exchange integration points, and offline verification commands.

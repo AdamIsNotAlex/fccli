@@ -10,7 +10,10 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::{error::ModelError, model::MonoInstant};
+use crate::{
+    error::{ModelError, ProviderError},
+    model::MonoInstant,
+};
 
 pub type ClockFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -128,4 +131,13 @@ fn system_now() -> MonoInstant {
     let elapsed = EPOCH.elapsed();
     let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
     MonoInstant::from_nanos(nanos)
+}
+
+/// Exchange timestamps use Unix time, independently of the monotonic scheduler.
+pub(crate) fn unix_now_ms() -> Result<i64, ProviderError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .ok_or(ProviderError::Invariant("unix epoch clock is unavailable"))
 }

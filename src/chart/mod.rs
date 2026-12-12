@@ -1,5 +1,6 @@
 //! Chart boundary.
 pub mod format;
+pub(crate) mod frame;
 pub mod interaction;
 pub mod layout;
 pub mod slot_geometry;

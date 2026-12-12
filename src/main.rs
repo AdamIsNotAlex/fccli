@@ -11,9 +11,10 @@ use fccli::{
     app::{CrosstermTerminalInput, RunDependencies, run_with_dependencies},
     chart::{detect_render_policy, no_color_present},
     clock::{Clock, SystemClock},
+    error::ProviderError,
     provider::{
-        ProviderRegistry, binance::BinanceProvider, bitget::BitgetProvider, bybit::BybitProvider,
-        hyperliquid::HyperliquidProvider, okx::OkxProvider,
+        MarketDataProvider, ProviderRegistry, binance::BinanceProvider, bitget::BitgetProvider,
+        bybit::BybitProvider, hyperliquid::HyperliquidProvider, okx::OkxProvider,
     },
     terminal::CrosstermTerminalDriver,
 };
@@ -57,6 +58,17 @@ fn parse_cli(args: &[OsString]) -> Result<Cli, ExitCode> {
 }
 
 #[cfg(all(feature = "production-transport", not(feature = "test-transport")))]
+fn production_providers(clock: &Arc<dyn Clock>) -> Result<ProviderRegistry, ProviderError> {
+    ProviderRegistry::new([
+        Arc::new(BinanceProvider::new(Arc::clone(clock))?) as Arc<dyn MarketDataProvider>,
+        Arc::new(HyperliquidProvider::new(Arc::clone(clock))?),
+        Arc::new(OkxProvider::new(Arc::clone(clock))?),
+        Arc::new(BybitProvider::new(Arc::clone(clock))?),
+        Arc::new(BitgetProvider::new(Arc::clone(clock))?),
+    ])
+}
+
+#[cfg(all(feature = "production-transport", not(feature = "test-transport")))]
 fn run_valid(args: Vec<OsString>) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -75,48 +87,7 @@ fn run_valid(args: Vec<OsString>) -> ExitCode {
         let render_policy =
             detect_render_policy(stdout_is_tty, no_color_present(no_color.as_deref()));
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let provider = match BinanceProvider::new(Arc::clone(&clock)) {
-            Ok(provider) => Arc::new(provider),
-            Err(error) => {
-                eprintln!("fccli: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let hyperliquid = match HyperliquidProvider::new(Arc::clone(&clock)) {
-            Ok(provider) => Arc::new(provider),
-            Err(error) => {
-                eprintln!("fccli: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let okx = match OkxProvider::new(Arc::clone(&clock)) {
-            Ok(provider) => Arc::new(provider),
-            Err(error) => {
-                eprintln!("fccli: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let bybit = match BybitProvider::new(Arc::clone(&clock)) {
-            Ok(provider) => Arc::new(provider),
-            Err(error) => {
-                eprintln!("fccli: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let bitget = match BitgetProvider::new(Arc::clone(&clock)) {
-            Ok(provider) => Arc::new(provider),
-            Err(error) => {
-                eprintln!("fccli: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let providers = match ProviderRegistry::new([
-            provider as Arc<dyn fccli::provider::MarketDataProvider>,
-            hyperliquid as Arc<dyn fccli::provider::MarketDataProvider>,
-            okx as Arc<dyn fccli::provider::MarketDataProvider>,
-            bybit as Arc<dyn fccli::provider::MarketDataProvider>,
-            bitget as Arc<dyn fccli::provider::MarketDataProvider>,
-        ]) {
+        let providers = match production_providers(&clock) {
             Ok(providers) => providers,
             Err(error) => {
                 eprintln!("fccli: {error}");

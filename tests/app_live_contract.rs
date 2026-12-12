@@ -195,6 +195,7 @@ struct TerminalLog {
     fail_size_at_call: AtomicUsize,
     size_calls: AtomicUsize,
     fail_raw_restore: AtomicBool,
+    fail_mouse_setup: bool,
 }
 
 impl Default for TerminalLog {
@@ -212,6 +213,7 @@ impl TerminalLog {
             fail_size_at_call: AtomicUsize::new(usize::MAX),
             size_calls: AtomicUsize::new(0),
             fail_raw_restore: AtomicBool::new(false),
+            fail_mouse_setup: false,
         }
     }
     fn with_trace(mut self, trace: Arc<Mutex<Vec<&'static str>>>) -> Self {
@@ -258,6 +260,9 @@ impl TerminalDriver for TerminalLog {
     }
     fn enable_mouse(&self) -> std::io::Result<()> {
         self.record("mouse+");
+        if self.fail_mouse_setup {
+            return Err(std::io::Error::other("injected mouse setup failure"));
+        }
         Ok(())
     }
     fn hide_cursor(&self) -> std::io::Result<()> {
@@ -1397,6 +1402,49 @@ async fn interactive_non_tty_error_is_stable_actionable_and_side_effect_free() {
     assert_eq!(provider.canonicalize_calls.load(Ordering::SeqCst), 0);
     assert_eq!(provider.open_live_calls.load(Ordering::SeqCst), 0);
     assert!(terminal.actions().is_empty());
+}
+
+#[tokio::test]
+async fn failed_terminal_setup_reaps_the_already_open_feed_before_returning() {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(MonoInstant::ZERO));
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(
+        FakeProvider::new(vec![candle(0, 59_999)], vec![], Arc::clone(&clock))
+            .hung()
+            .with_trace(Arc::clone(&trace)),
+    );
+    let terminal = Arc::new(TerminalLog {
+        fail_mouse_setup: true,
+        ..TerminalLog::default().with_trace(Arc::clone(&trace))
+    });
+    let deps = dependencies(
+        provider,
+        pending_input(),
+        terminal,
+        SharedWriter::default(),
+        clock,
+    );
+    let result = run_with_dependencies(["fccli", "btc", "1m", "-i"], deps).await;
+    assert_eq!(
+        result,
+        Err(AppError::Terminal(TerminalError::Setup {
+            operation: "enable mouse capture",
+            cause: fccli::error::SanitizedCause::Io,
+        }))
+    );
+    assert_eq!(
+        *trace.acquire(),
+        [
+            "history",
+            "raw+",
+            "alt+",
+            "mouse+",
+            "mouse-",
+            "alt-",
+            "raw-",
+            "producer-cleaned"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -4419,4 +4467,66 @@ fn wait_for_instrument_sync(
         .position(|observation| observation.snapshot.instrument.provider_symbol() == symbol)
         .map(|offset| start + offset)
         .unwrap_or_else(|| panic!("instrument {symbol} not observed after {start}"))
+}
+
+#[tokio::test]
+async fn switch_starts_connecting_without_the_previous_markets_backoff() {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(MonoInstant::ZERO));
+    let provider = Arc::new(
+        FakeProvider::new(
+            vec![],
+            vec![
+                Ok(MarketEvent::RecoverableError {
+                    generation: None,
+                    error: ProviderError::QueueSaturated,
+                    rate_gate_deadline: None,
+                }),
+                Ok(MarketEvent::Status {
+                    generation: None,
+                    status: ConnectionStatus::Backoff,
+                }),
+            ],
+            Arc::clone(&clock),
+        )
+        .with_history_pages([
+            Ok(vec![candle(0, 59_999)]),
+            Ok(vec![candle(60_000, 119_999)]),
+        ]),
+    );
+    let (keys, input) = fccli::app::ChannelTerminalInput::channel();
+    let mut deps = dependencies(
+        provider,
+        Box::new(input),
+        Arc::new(TerminalLog::default()),
+        SharedWriter::default(),
+        clock,
+    );
+    let submitted = AtomicBool::new(false);
+    let first = Arc::new(Mutex::new(None));
+    let captured = Arc::clone(&first);
+    deps.epoch_observer = Some(Arc::new(move |observation| {
+        let snapshot = observation.snapshot;
+        if snapshot.instrument.provider_symbol() == "ETHUSDT" {
+            let mut first = captured.acquire();
+            if first.is_none() {
+                *first = Some((snapshot.display_status, snapshot.status_detail));
+                keys.send(key(KeyCode::Char('q'), KeyModifiers::NONE))
+                    .unwrap();
+            }
+        } else if snapshot.display_status == DisplayStatus::Backoff
+            && !submitted.swap(true, Ordering::SeqCst)
+        {
+            for event in switch_events("eth 1m") {
+                keys.send(event).unwrap();
+            }
+        }
+    }));
+    let run = run_with_dependencies(["fccli", "btc", "1m", "-i"], deps);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .unwrap(),
+        Ok(ExitCode::SUCCESS)
+    );
+    assert_eq!(*first.acquire(), Some((DisplayStatus::Connecting, None)));
 }

@@ -7,13 +7,13 @@ use crate::{
     clock::Clock,
     error::{ErrorContext, PayloadError, ProviderError, SanitizedCause, TimeoutKind},
     model::{ProcessBlocker, RateGateState},
-    provider::{RateGateSender, RateGateSnapshot, rate_gate_channel},
+    provider::{RateGateSender, RateGateSnapshot, payload, rate_gate_channel},
 };
 
 #[derive(Clone)]
 pub struct HttpRuntime {
     client: Client,
-    clock: Arc<dyn Clock>,
+    pub(super) clock: Arc<dyn Clock>,
     gate_sender: RateGateSender,
     gate_snapshot: RateGateSnapshot,
     body_limit: usize,
@@ -261,16 +261,29 @@ fn map_transport(error: reqwest::Error, context: &ErrorContext) -> ProviderError
     }
 }
 
-fn payload(context: &ErrorContext, source: PayloadError) -> ProviderError {
-    ProviderError::Payload {
-        context: context.clone(),
-        source,
-    }
-}
-
 fn cancelled(context: ErrorContext) -> ProviderError {
     ProviderError::Transport {
         context,
         cause: SanitizedCause::Cancelled,
+    }
+}
+
+pub(crate) fn map_http_error(
+    status: StatusCode,
+    _bytes: &[u8],
+    context: ErrorContext,
+) -> ProviderError {
+    if status.is_client_error() {
+        ProviderError::ClientStatus {
+            context,
+            status: status.as_u16(),
+            code: None,
+            message: None,
+        }
+    } else {
+        ProviderError::ServerStatus {
+            context,
+            status: status.as_u16(),
+        }
     }
 }

@@ -4,9 +4,10 @@ use std::ffi::OsString;
 
 use clap::{CommandFactory, Parser, error::ErrorKind};
 
+pub use crate::model::instrument::{CanonicalizationError, canonicalize_instrument};
 use crate::model::{
-    Instrument, InstrumentSpec, MAX_PROVIDER_SYMBOL_LEN, Market, ProviderId, Timeframe,
-    is_spot_index_token,
+    InstrumentSpec, MAX_PROVIDER_SYMBOL_LEN, Market, ProviderId, Timeframe, default_quote_for,
+    is_spot_index_token, validate_symbol_lengths,
 };
 
 const DEFAULT_PROVIDER: &str = "binance";
@@ -167,77 +168,6 @@ impl Cli {
     }
 }
 
-/// A stable, actionable failure from local instrument canonicalization.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum CanonicalizationError {
-    #[error(
-        "provider `{provider}` has no default-quote rule; use one of `binance`, `okx`, `bybit`, `bitget`, `coinbase`, `kraken`, or `hyperliquid` (lowercase)"
-    )]
-    UnsupportedProvider { provider: ProviderId },
-
-    #[error(
-        "instrument must include a base asset; the selected provider's default quote alone is only a quote (try `btc` or an explicit pair such as `btc/usdt`)"
-    )]
-    QuoteOnly,
-
-    #[error(
-        "instrument could not be canonicalized; try an asset such as `btc` or an explicit pair such as `btc/usdt`"
-    )]
-    InvalidInstrument,
-}
-
-/// Canonicalization metadata only. Presence here is not a registered transport.
-fn default_quote_for(provider: &ProviderId) -> Option<&'static str> {
-    match provider.as_str() {
-        "binance" | "okx" | "bybit" | "bitget" => Some("USDT"),
-        "coinbase" | "kraken" => Some("USD"),
-        "hyperliquid" => Some("USDC"),
-        _ => None,
-    }
-}
-
-/// Resolve a provider-neutral specification to locked identifiers without I/O.
-pub fn canonicalize_instrument(
-    specification: &InstrumentSpec,
-) -> Result<Instrument, CanonicalizationError> {
-    let Some(default_quote) = default_quote_for(specification.provider()) else {
-        return Err(CanonicalizationError::UnsupportedProvider {
-            provider: specification.provider().clone(),
-        });
-    };
-
-    let base = specification.base();
-    let quote = specification.quote();
-    validate_symbol_lengths(base, quote, Some(default_quote))
-        .map_err(|()| CanonicalizationError::InvalidInstrument)?;
-
-    let normalized_base = base.to_ascii_uppercase();
-    let normalized_quote = quote.map(str::to_ascii_uppercase);
-    let (base, quote) = match normalized_quote.as_deref() {
-        Some(quote) => (normalized_base.as_str(), quote),
-        None => {
-            if let Some(base) = normalized_base.strip_suffix(default_quote) {
-                if base.is_empty() {
-                    return Err(CanonicalizationError::QuoteOnly);
-                }
-                (base, default_quote)
-            } else {
-                (normalized_base.as_str(), default_quote)
-            }
-        }
-    };
-
-    let provider_symbol = format!("{base}{quote}");
-    Instrument::new(
-        specification.provider().clone(),
-        specification.market(),
-        base,
-        quote,
-        provider_symbol,
-    )
-    .map_err(|_| CanonicalizationError::InvalidInstrument)
-}
-
 fn timeframe_error_message() -> String {
     let spellings = Timeframe::INPUT_SPELLINGS
         .map(|(spelling, _)| spelling)
@@ -384,38 +314,6 @@ fn split_pair(value: &str) -> Result<(&str, Option<&str>), TargetParseError> {
     }
 
     Ok((base, quote))
-}
-
-fn validate_symbol_lengths(
-    base: &str,
-    quote: Option<&str>,
-    default_quote: Option<&str>,
-) -> Result<(), ()> {
-    let projected_quote_len = match quote {
-        Some(quote) => quote.len(),
-        None => match default_quote {
-            Some(default_quote)
-                if base
-                    .get(base.len().saturating_sub(default_quote.len())..)
-                    .is_some_and(|suffix| suffix.eq_ignore_ascii_case(default_quote)) =>
-            {
-                0
-            }
-            Some(default_quote) => default_quote.len(),
-            None => 0,
-        },
-    };
-
-    if base.len() > MAX_PROVIDER_SYMBOL_LEN
-        || quote.is_some_and(|quote| quote.len() > MAX_PROVIDER_SYMBOL_LEN)
-        || base
-            .len()
-            .checked_add(projected_quote_len)
-            .is_none_or(|length| length > MAX_PROVIDER_SYMBOL_LEN)
-    {
-        return Err(());
-    }
-    Ok(())
 }
 
 fn sanitize_parse_error(error: clap::Error) -> clap::Error {

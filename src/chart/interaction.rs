@@ -12,8 +12,6 @@ use super::{
     DragKind, PriceRange, bounded_zoom_factor,
 };
 
-const KEYBOARD_Y_ZOOM_IN: f64 = 0.8;
-const KEYBOARD_Y_ZOOM_OUT: f64 = 1.25;
 const MOUSE_ZOOM_STEP: f64 = 1.05;
 
 /// Result of mapping one terminal input event.
@@ -135,11 +133,11 @@ impl InteractionController {
                 true
             }
             KeyCode::Char('v') if ordinary_char => {
-                state.zoom_y_by_factor(KEYBOARD_Y_ZOOM_IN);
+                state.zoom_y_in();
                 true
             }
             KeyCode::Char('V') if ordinary_char => {
-                state.zoom_y_by_factor(KEYBOARD_Y_ZOOM_OUT);
+                state.zoom_y_out();
                 true
             }
             KeyCode::End if unmodified => {

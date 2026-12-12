@@ -1,16 +1,17 @@
 //! Older-history request coordination for the interactive application.
 
-use std::sync::Arc;
+mod request;
 
-use tokio::task::JoinHandle;
+use request::Page;
+use std::sync::Arc;
 
 use crate::{
     chart::ChartViewState,
     clock::Clock,
     error::ProviderError,
     model::{
-        Candle, CandleSeries, HistoryRequest, Instrument, MonoInstant, MutationSummary,
-        ProcessBlocker, RateGateState, Timeframe,
+        CandleSeries, HistoryRequest, Instrument, MonoInstant, MutationSummary, ProcessBlocker,
+        RateGateState, Timeframe,
     },
     provider::{CancellationToken, MarketDataProvider, RateGateSnapshot},
 };
@@ -50,9 +51,7 @@ pub enum HistoryJoinError {
 impl HistoryApplyResult {
     #[must_use]
     pub fn changed(&self) -> bool {
-        self.mutation
-            .as_ref()
-            .is_some_and(|summary| summary.inserted != 0 || summary.replaced != 0)
+        self.mutation.as_ref().is_some_and(MutationSummary::changed)
     }
 }
 
@@ -62,10 +61,11 @@ impl PartialEq<HistoryProgress> for HistoryApplyResult {
     }
 }
 
-enum InFlightWake {
-    Completed(Result<Result<Vec<Candle>, ProviderError>, tokio::task::JoinError>),
-    Cancelled,
-    Gate(Result<RateGateState, crate::provider::RateGateClosed>),
+#[derive(Clone, Copy)]
+enum Disabled {
+    Client,
+    Terminal,
+    Process(ProcessBlocker),
 }
 
 /// Owns history scheduling state, but never owns the candle store or chart view.
@@ -81,13 +81,9 @@ pub struct HistoryCoordinator {
     /// Ordinary recoverable failures leave this disarmed until a genuine re-cross.
     boundary_recheck_armed: bool,
     oldest_open_time: Option<i64>,
-    in_flight: Option<JoinHandle<Result<Vec<Candle>, ProviderError>>>,
-    completed_page: Option<Vec<Candle>>,
-    retry_deadline: Option<MonoInstant>,
+    page: Page,
     end_latched: bool,
-    process_blocker: Option<ProcessBlocker>,
-    client_disabled: bool,
-    terminal_disabled: bool,
+    disabled: Option<Disabled>,
     last_error: Option<ProviderError>,
 }
 
@@ -111,13 +107,9 @@ impl HistoryCoordinator {
             boundary: HistoryBoundary::Outside,
             boundary_recheck_armed: false,
             oldest_open_time: None,
-            in_flight: None,
-            completed_page: None,
-            retry_deadline: None,
+            page: Page::Idle,
             end_latched: false,
-            process_blocker: None,
-            client_disabled: false,
-            terminal_disabled: false,
+            disabled: None,
             last_error: None,
         }
     }
@@ -133,11 +125,11 @@ impl HistoryCoordinator {
 
     #[must_use]
     pub const fn in_flight(&self) -> bool {
-        self.in_flight.is_some() || self.completed_page.is_some()
+        self.has_owned_task() || self.has_completed_page()
     }
     #[must_use]
     pub const fn has_completed_page(&self) -> bool {
-        self.completed_page.is_some()
+        matches!(self.page, Page::Ready(_))
     }
     /// Returns whether the coordinator still owns an actual spawned history task.
     ///
@@ -145,11 +137,14 @@ impl HistoryCoordinator {
     /// completed page retained until the App can apply it.
     #[must_use]
     pub const fn has_owned_task(&self) -> bool {
-        self.in_flight.is_some()
+        matches!(self.page, Page::Loading(_))
     }
     #[must_use]
     pub const fn retry_deadline(&self) -> Option<MonoInstant> {
-        self.retry_deadline
+        match self.page {
+            Page::Deferred(deadline) => Some(deadline),
+            _ => None,
+        }
     }
     #[must_use]
     pub const fn end_latched(&self) -> bool {
@@ -157,15 +152,18 @@ impl HistoryCoordinator {
     }
     #[must_use]
     pub const fn process_blocker(&self) -> Option<ProcessBlocker> {
-        self.process_blocker
+        match self.disabled {
+            Some(Disabled::Process(blocker)) => Some(blocker),
+            _ => None,
+        }
     }
     #[must_use]
     pub const fn client_disabled(&self) -> bool {
-        self.client_disabled
+        matches!(self.disabled, Some(Disabled::Client))
     }
     #[must_use]
     pub const fn terminal_disabled(&self) -> bool {
-        self.terminal_disabled
+        matches!(self.disabled, Some(Disabled::Terminal))
     }
     #[must_use]
     pub fn last_error(&self) -> Option<&ProviderError> {
@@ -183,40 +181,7 @@ impl HistoryCoordinator {
     /// future cannot detach the task. A deadline abort is also awaited before returning.
     pub async fn join(&mut self, deadline: MonoInstant) -> Result<(), HistoryJoinError> {
         self.request_shutdown();
-        self.retry_deadline = None;
-        self.completed_page = None;
-        let clock = Arc::clone(&self.clock);
-        let outcome = {
-            let Some(task) = self.in_flight.as_mut() else {
-                return Ok(());
-            };
-            tokio::select! {
-                biased;
-                result = task => Some(result),
-                () = clock.sleep_until(deadline) => None,
-            }
-        };
-
-        match outcome {
-            Some(result) => {
-                self.in_flight = None;
-                match result {
-                    Ok(_) => Ok(()),
-                    Err(error) if error.is_cancelled() => Err(HistoryJoinError::Aborted),
-                    Err(_) => Err(HistoryJoinError::JoinFailure),
-                }
-            }
-            None => {
-                let task = self
-                    .in_flight
-                    .as_mut()
-                    .expect("history task remains owned through deadline cleanup");
-                task.abort();
-                let _ = task.await;
-                self.in_flight = None;
-                Err(HistoryJoinError::DeadlineElapsed)
-            }
-        }
+        self.page.join(self.clock.as_ref(), deadline).await
     }
 
     /// Updates the visible-left boundary and starts at most one request.
@@ -236,13 +201,13 @@ impl HistoryCoordinator {
         self.boundary = next;
         if next == HistoryBoundary::Outside {
             self.boundary_recheck_armed = false;
-            self.retry_deadline = None;
+            self.page.disarm_retry();
             return HistoryProgress::Idle;
         }
         if self.cancellation.is_cancelled() {
             return HistoryProgress::Cancelled;
         }
-        if self.client_disabled || self.terminal_disabled || self.process_blocker.is_some() {
+        if self.disabled.is_some() {
             return HistoryProgress::PermanentlyDisabled;
         }
         let crossed_inside = !was_inside;
@@ -253,177 +218,52 @@ impl HistoryCoordinator {
         self.try_start()
     }
 
-    /// Waits for the currently actionable request or gate state without borrowing App state.
-    pub async fn drive(&mut self) -> HistoryProgress {
-        loop {
-            if self.cancellation.is_cancelled() {
-                self.abort_in_flight_and_wait().await;
-                return HistoryProgress::Cancelled;
-            }
-            if self.completed_page.is_some() {
-                return HistoryProgress::PageReady;
-            }
-
-            if self.in_flight.is_some() {
-                let cancellation = self.cancellation.clone();
-                let wake = {
-                    let task = self.in_flight.as_mut().expect("checked above");
-                    tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => InFlightWake::Cancelled,
-                        changed = self.gate.changed() => InFlightWake::Gate(changed),
-                        result = task => InFlightWake::Completed(result),
-                    }
-                };
-                let result = match wake {
-                    InFlightWake::Cancelled => {
-                        self.abort_in_flight_and_wait().await;
-                        return HistoryProgress::Cancelled;
-                    }
-                    InFlightWake::Gate(Ok(RateGateState::ProcessBlocked(blocker))) => {
-                        self.abort_in_flight_and_wait().await;
-                        return self.disable_blocked(blocker, ProviderError::InvalidBanExpiry);
-                    }
-                    InFlightWake::Gate(Err(_)) => {
-                        self.abort_in_flight_and_wait().await;
-                        return self.terminal_failure(ProviderError::Invariant("rate gate closed"));
-                    }
-                    InFlightWake::Gate(Ok(RateGateState::Open | RateGateState::TimedUntil(_))) => {
-                        continue;
-                    }
-                    InFlightWake::Completed(result) => result,
-                };
-                self.in_flight = None;
-                return match result {
-                    Ok(Ok(page)) => {
-                        self.completed_page = Some(page);
-                        HistoryProgress::PageReady
-                    }
-                    Ok(Err(error)) => self.handle_error(error),
-                    Err(error) if error.is_cancelled() => HistoryProgress::Cancelled,
-                    Err(_) => {
-                        self.terminal_failure(ProviderError::Invariant("history task failed"))
-                    }
-                };
-            }
-
-            let Some(mut deadline) = self.retry_deadline else {
-                return HistoryProgress::Idle;
-            };
-            if self.boundary == HistoryBoundary::Outside {
-                self.retry_deadline = None;
-                return HistoryProgress::Idle;
-            }
-
-            match self.observe_gate() {
-                Ok(RateGateState::TimedUntil(observed)) => {
-                    deadline = deadline.max(observed);
-                    self.retry_deadline = Some(deadline);
-                }
-                Ok(RateGateState::ProcessBlocked(blocker)) => {
-                    return self.disable_blocked(blocker, ProviderError::InvalidBanExpiry);
-                }
-                Ok(RateGateState::Open) => {}
-                Err(error) => return self.terminal_failure(error),
-            }
-
-            if self.clock.now() >= deadline {
-                self.retry_deadline = None;
-                return self.try_start();
-            }
-
-            tokio::select! {
-                biased;
-                () = self.cancellation.cancelled() => {
-                    self.cancel_in_flight();
-                    return HistoryProgress::Cancelled;
-                }
-                changed = self.gate.changed() => {
-                    match changed {
-                        Ok(RateGateState::TimedUntil(extended)) => {
-                            self.retry_deadline = Some(deadline.max(extended));
-                        }
-                        Ok(RateGateState::ProcessBlocked(blocker)) => {
-                            return self.disable_blocked(blocker, ProviderError::InvalidBanExpiry);
-                        }
-                        Ok(RateGateState::Open) => {}
-                        Err(_) => {
-                            return self.terminal_failure(ProviderError::Invariant("rate gate closed"));
-                        }
-                    }
-                }
-                () = self.clock.sleep_until(deadline) => {}
-            }
-        }
-    }
-
     fn try_start(&mut self) -> HistoryProgress {
         if self.cancellation.is_cancelled() {
             return HistoryProgress::Cancelled;
         }
-        if self.in_flight.is_some()
-            || self.completed_page.is_some()
-            || self.end_latched
-            || self.client_disabled
-            || self.terminal_disabled
-            || self.process_blocker.is_some()
-            || self.boundary == HistoryBoundary::Outside
-        {
-            return if self.client_disabled
-                || self.terminal_disabled
-                || self.process_blocker.is_some()
-            {
-                HistoryProgress::PermanentlyDisabled
-            } else {
-                HistoryProgress::Idle
-            };
+        if self.disabled.is_some() {
+            return HistoryProgress::PermanentlyDisabled;
+        }
+        if self.in_flight() || self.end_latched || self.boundary == HistoryBoundary::Outside {
+            return HistoryProgress::Idle;
         }
         let Some(oldest) = self.oldest_open_time else {
             return HistoryProgress::Idle;
         };
-        let capabilities = self.provider.capabilities();
-        if !capabilities.markets.contains(&self.instrument.market()) {
-            return self.terminal_failure(ProviderError::Configuration(
-                "provider does not support market",
-            ));
-        }
-        if !capabilities.timeframes.contains(&self.timeframe) {
-            return self.terminal_failure(ProviderError::Configuration(
-                "provider does not support timeframe",
-            ));
-        }
-        if capabilities.history_page_limit == 0 {
-            return self.terminal_failure(ProviderError::Configuration(
-                "provider history page limit must be non-zero",
-            ));
-        }
+        let limit = match self
+            .provider
+            .capabilities()
+            .history_limit_for(self.instrument.market(), self.timeframe)
+        {
+            Ok(limit) => limit,
+            Err(error) => return self.terminal_failure(error),
+        };
         match self.observe_gate() {
             Ok(RateGateState::Open) => {}
             Ok(RateGateState::TimedUntil(deadline)) if deadline > self.clock.now() => {
-                self.retry_deadline = Some(
-                    self.retry_deadline
-                        .map_or(deadline, |current| current.max(deadline)),
-                );
-                return HistoryProgress::RetryDeferred(self.retry_deadline.expect("set above"));
+                return self.defer_until(deadline);
             }
             Ok(RateGateState::TimedUntil(_)) => {}
             Ok(RateGateState::ProcessBlocked(blocker)) => {
-                return self.disable_blocked(blocker, ProviderError::InvalidBanExpiry);
+                return self.disable(Disabled::Process(blocker), ProviderError::InvalidBanExpiry);
             }
             Err(error) => return self.terminal_failure(error),
         }
-        let request = match HistoryRequest::older(oldest, capabilities.history_page_limit) {
+        let request = match HistoryRequest::older(oldest, limit) {
             Ok(request) => request,
             Err(_) => {
-                return self
-                    .disable_terminal(ProviderError::Invariant("invalid older-history boundary"));
+                return self.disable(
+                    Disabled::Terminal,
+                    ProviderError::Invariant("invalid older-history boundary"),
+                );
             }
         };
         let provider = Arc::clone(&self.provider);
         let instrument = self.instrument.clone();
         let timeframe = self.timeframe;
         let cancellation = self.cancellation.clone();
-        self.in_flight = Some(tokio::spawn(async move {
+        self.page = Page::Loading(tokio::spawn(async move {
             provider
                 .history(&instrument, timeframe, request, cancellation)
                 .await
@@ -438,7 +278,7 @@ impl HistoryCoordinator {
         view: &mut ChartViewState,
         plot_width: usize,
     ) -> HistoryApplyResult {
-        let Some(page) = self.completed_page.take() else {
+        let Some(page) = self.page.take_ready() else {
             return HistoryApplyResult {
                 progress: HistoryProgress::Idle,
                 mutation: None,
@@ -455,7 +295,6 @@ impl HistoryCoordinator {
         view.apply_mutation(series, &summary, plot_width);
         self.oldest_open_time = series.oldest_open_time();
         self.last_error = None;
-        self.retry_deadline = None;
         let advanced_older = matches!(
             (previous_oldest, self.oldest_open_time),
             (Some(previous), Some(current)) if current < previous
@@ -481,31 +320,21 @@ impl HistoryCoordinator {
     }
 
     fn handle_error(&mut self, error: ProviderError) -> HistoryProgress {
-        self.last_error = Some(error.clone());
         match error {
             ProviderError::InvalidBanExpiry => {
-                self.disable_blocked(ProcessBlocker::InvalidBanExpiry, error)
+                self.disable(Disabled::Process(ProcessBlocker::InvalidBanExpiry), error)
             }
-            ProviderError::ClientStatus { .. } => {
-                self.retry_deadline = None;
-                self.client_disabled = true;
-                HistoryProgress::PermanentlyDisabled
-            }
+            ProviderError::ClientStatus { .. } => self.disable(Disabled::Client, error),
             _ if error.is_recoverable_for_history() => {
                 // A timed shared gate owns one bounded retry. With an open gate, do not turn
                 // repeated Inside observations into an unbounded request loop: only a later
                 // Outside -> Inside crossing may start again.
+                self.last_error = Some(error);
                 self.boundary_recheck_armed = false;
                 if self.boundary == HistoryBoundary::Inside {
                     match self.observe_gate() {
                         Ok(RateGateState::TimedUntil(deadline)) => {
-                            self.retry_deadline = Some(
-                                self.retry_deadline
-                                    .map_or(deadline, |old| old.max(deadline)),
-                            );
-                            return HistoryProgress::RetryDeferred(
-                                self.retry_deadline.expect("set above"),
-                            );
+                            return self.defer_until(deadline);
                         }
                         Err(error) => return self.terminal_failure(error),
                         Ok(RateGateState::Open | RateGateState::ProcessBlocked(_)) => {}
@@ -513,12 +342,16 @@ impl HistoryCoordinator {
                 }
                 HistoryProgress::Idle
             }
-            _ => {
-                self.retry_deadline = None;
-                self.terminal_disabled = true;
-                HistoryProgress::PermanentlyDisabled
-            }
+            _ => self.disable(Disabled::Terminal, error),
         }
+    }
+
+    fn defer_until(&mut self, deadline: MonoInstant) -> HistoryProgress {
+        let until = self
+            .retry_deadline()
+            .map_or(deadline, |old| old.max(deadline));
+        self.page = Page::Deferred(until);
+        HistoryProgress::RetryDeferred(until)
     }
 
     fn observe_gate(&self) -> Result<RateGateState, ProviderError> {
@@ -527,51 +360,23 @@ impl HistoryCoordinator {
             .map_err(|_| ProviderError::Invariant("rate gate closed"))
     }
 
-    fn disable_blocked(
-        &mut self,
-        blocker: ProcessBlocker,
-        error: ProviderError,
-    ) -> HistoryProgress {
-        self.retry_deadline = None;
-        self.process_blocker = Some(blocker);
-        self.last_error = Some(error);
-        HistoryProgress::PermanentlyDisabled
-    }
-
-    fn disable_terminal(&mut self, error: ProviderError) -> HistoryProgress {
-        self.retry_deadline = None;
-        self.terminal_disabled = true;
+    fn disable(&mut self, reason: Disabled, error: ProviderError) -> HistoryProgress {
+        self.page.disarm_retry();
+        self.disabled = Some(reason);
         self.last_error = Some(error);
         HistoryProgress::PermanentlyDisabled
     }
 
     fn terminal_failure(&mut self, error: ProviderError) -> HistoryProgress {
-        self.retry_deadline = None;
-        self.terminal_disabled = true;
-        self.last_error = Some(error.clone());
+        self.disable(Disabled::Terminal, error.clone());
         HistoryProgress::TerminalFailure(error)
-    }
-
-    async fn abort_in_flight_and_wait(&mut self) {
-        self.retry_deadline = None;
-        let Some(task) = self.in_flight.as_mut() else {
-            return;
-        };
-        task.abort();
-        let _ = task.await;
-        self.in_flight = None;
-    }
-
-    fn cancel_in_flight(&mut self) {
-        self.retry_deadline = None;
-        if let Some(task) = self.in_flight.take() {
-            task.abort();
-        }
     }
 }
 
 impl Drop for HistoryCoordinator {
     fn drop(&mut self) {
-        self.cancel_in_flight();
+        if let Page::Loading(task) = &self.page {
+            task.abort();
+        }
     }
 }
