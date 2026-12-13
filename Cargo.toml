@@ -11,23 +11,23 @@ production-transport = []
 test-transport = []
 
 [dependencies]
-anyhow = "=1.0.104"
-clap = { version = "=4.6.6", features = ["derive"] }
+anyhow = "=1.0.105"
+clap = { version = "=4.6.10", features = ["derive"] }
 crossterm = { version = "=0.29.0", features = ["event-stream"] }
-futures-util = { version = "=0.3.33", default-features = false, features = ["std", "sink"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["std", "sink"] }
 ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm_0_29"] }
-reqwest = { version = "=0.13.4", default-features = false, features = ["json", "query", "rustls"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query", "rustls"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-thiserror = "=2.0.20"
+thiserror = "=2.0.21"
 time = { version = "=0.3.55", features = ["formatting", "macros"] }
-tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
-tokio-util = { version = "=0.7.16", features = ["rt"] }
+tokio-util = { version = "=0.7.20", features = ["rt"] }
 
 [dev-dependencies]
 assert_cmd = "=2.2.2"
 wiremock = "=0.6.5"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "=0.30.1", default-features = false, features = ["term", "process", "fs"] }
+nix = { version = "=0.32.0", default-features = false, features = ["term", "process", "fs"] }
