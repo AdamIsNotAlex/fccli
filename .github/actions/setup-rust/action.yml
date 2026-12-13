@@ -1,0 +1,22 @@
+name: Setup Rust
+description: Install the pinned toolchain and fetch locked dependencies before offline builds.
+inputs:
+  fetch:
+    description: Fetch dependencies (not needed for rustfmt)
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: rustup toolchain install 1.96.0 --profile minimal --component clippy,rustfmt
+
+    # Cache archives, not executable build output or Cargo credentials.
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      if: inputs.fetch == 'true'
+      with:
+        path: ~/.cargo/registry/cache
+        key: cargo-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+    - shell: bash
+      if: inputs.fetch == 'true'
+      run: cargo fetch --locked
