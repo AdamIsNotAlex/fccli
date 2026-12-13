@@ -305,6 +305,7 @@ async fn subscribe_ack_expiry_is_recoverable_and_never_first_kline() {
 #[tokio::test]
 async fn far_future_first_candle_reconnects_before_gap_history_work() {
     let (listener, ws_uri) = websocket_listener().await;
+    let (release_candle, gap_sync) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
         let mut websocket = accept_async(stream).await.expect("upgrade");
@@ -317,11 +318,13 @@ async fn far_future_first_candle_reconnects_before_gap_history_work() {
             .send(Message::Text(subscribe_ack().into()))
             .await
             .expect("ack");
+        // A failed generation can purge a queued GapSync before the test reads it.
+        gap_sync.await.expect("client entered gap sync");
         websocket
             .send(Message::Text(candle_message(4_102_444_800_000).into()))
             .await
             .expect("future candle");
-        std::future::pending::<()>().await;
+        let _ = websocket.next().await;
     });
     let provider = provider(&ws_uri, clock(), HyperliquidLiveConfig::default());
     let cancellation = CancellationToken::new();
@@ -329,8 +332,14 @@ async fn far_future_first_candle_reconnects_before_gap_history_work() {
         .open_live(request(cancellation.clone()))
         .await
         .expect("feed");
-    let _ = next_event(&mut feed).await;
-    let _ = next_event(&mut feed).await;
+    for expected in [ConnectionStatus::Connecting, ConnectionStatus::GapSync] {
+        let event = next_event(&mut feed).await;
+        assert!(
+            matches!(event, MarketEvent::Status { status, .. } if status == expected),
+            "expected {expected:?}, got {event:?}"
+        );
+    }
+    release_candle.send(()).expect("release future candle");
     assert!(matches!(
         next_event(&mut feed).await,
         MarketEvent::RecoverableError {
@@ -338,8 +347,15 @@ async fn far_future_first_candle_reconnects_before_gap_history_work() {
             ..
         }
     ));
+    assert!(matches!(
+        next_event(&mut feed).await,
+        MarketEvent::Status {
+            status: ConnectionStatus::Backoff,
+            ..
+        }
+    ));
     cancellation.cancel();
-    server.abort();
+    await_server(server).await;
 }
 
 fn malformed_subscribe_ack() -> String {
@@ -363,14 +379,22 @@ async fn readiness_terminal_after_malformed_flood(close_cleanly: bool) -> Market
             .await
             .expect("subscribe")
             .expect("subscribe");
+        // Queue one batch. Flushing each malformed ack lets the client reject
+        // the first one before the terminal condition is even on the wire.
         for _ in 0..80 {
             websocket
-                .send(Message::Text(malformed_subscribe_ack().into()))
+                .feed(Message::Text(malformed_subscribe_ack().into()))
                 .await
                 .expect("malformed ack");
         }
         if close_cleanly {
             websocket.close(None).await.expect("close");
+            assert!(matches!(
+                websocket.next().await,
+                Some(Ok(Message::Close(_)))
+            ));
+        } else {
+            websocket.flush().await.expect("flush before EOF");
         }
     });
     let provider = provider(&ws_uri, clock(), HyperliquidLiveConfig::default());

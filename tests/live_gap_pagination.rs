@@ -65,8 +65,10 @@ impl Exchange {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = accept_async(stream).await.unwrap();
             assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+            // Deliver the acknowledgement and first candle in a single flush.
+            // The first candle must survive the handoff to gap reconciliation.
             socket
-                .send(Message::Text(self.ack.to_string().into()))
+                .feed(Message::Text(self.ack.to_string().into()))
                 .await
                 .unwrap();
             socket

@@ -103,12 +103,18 @@ impl<C: WsCodec> RawWebSocket<C> {
         let mut received = false;
         let mut readiness_frames = 0;
         loop {
-            if mode == IoMode::Subscribe && readiness_frames == READINESS_DRAIN_POLL_BUDGET {
-                self.readiness_drain_yielded = true;
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            if mode != IoMode::Subscribe && self.decoded.len() > DECODED_HIGH_WATERMARK {
+            if mode == IoMode::Subscribe {
+                // Include frames already decoded while flushing the subscribe.
+                let accepted = coalesce_readiness_outcomes::<C>(&mut self.decoded);
+                if readiness_frames == READINESS_DRAIN_POLL_BUDGET {
+                    self.readiness_drain_yielded = true;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                if accepted {
+                    break;
+                }
+            } else if self.decoded.len() > DECODED_HIGH_WATERMARK {
                 break;
             }
             let message = match Stream::poll_next(Pin::new(&mut self.stream), cx) {
@@ -127,7 +133,6 @@ impl<C: WsCodec> RawWebSocket<C> {
             self.receive(message);
             received = true;
             if mode == IoMode::Subscribe {
-                coalesce_readiness_outcomes::<C>(&mut self.decoded);
                 readiness_frames += 1;
             }
         }

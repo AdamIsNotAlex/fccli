@@ -97,7 +97,6 @@ impl WsCodec for HyperliquidWsCodec {
         }
     }
 
-    #[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
     fn is_subscribe_accepted(outcome: &Self::Outcome) -> bool {
         matches!(outcome, HyperliquidDecoded::SubscribeAccepted)
     }

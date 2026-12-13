@@ -77,7 +77,6 @@ pub trait WsCodec: Send {
 
     fn readiness_priority(outcome: &Self::Outcome) -> u8;
 
-    #[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
     fn is_subscribe_accepted(_outcome: &Self::Outcome) -> bool {
         false
     }

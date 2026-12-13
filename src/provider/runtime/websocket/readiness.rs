@@ -53,20 +53,28 @@ impl<C: WsCodec> RawWebSocket<C> {
     }
 }
 
+// A matching ack ends setup. Leave subsequent frames in wire order for
+// the live reader, even if they arrived in the same socket read.
 pub(super) fn coalesce_readiness_outcomes<C: WsCodec>(
     decoded: &mut VecDeque<DecodedFrame<C::Outcome>>,
-) {
+) -> bool {
     let mut best: Option<DecodedFrame<C::Outcome>> = None;
     while let Some(frame) = decoded.pop_front() {
         if best.as_ref().is_none_or(|retained| {
             readiness_priority::<C>(&frame) < readiness_priority::<C>(retained)
         }) {
+            if matches!(&frame, DecodedFrame::Provider(outcome) if C::is_subscribe_accepted(outcome))
+            {
+                decoded.push_front(frame);
+                return true;
+            }
             best = Some(frame);
         }
     }
     if let Some(frame) = best {
         decoded.push_back(frame);
     }
+    false
 }
 
 fn has_actionable_readiness<C: WsCodec>(
@@ -110,12 +118,5 @@ fn take_prioritized_readiness<C: WsCodec>(
     if let Some(error) = stalled_write_error.or(terminal_error) {
         return Some(ReadinessInput::Error(error));
     }
-    let index = decoded
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, frame)| readiness_priority::<C>(frame))
-        .map(|(index, _)| index)?;
-    Some(ReadinessInput::Frame(
-        decoded.remove(index).expect("readiness frame index"),
-    ))
+    decoded.pop_front().map(ReadinessInput::Frame)
 }

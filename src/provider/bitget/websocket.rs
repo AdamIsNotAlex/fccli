@@ -155,7 +155,6 @@ impl WsCodec for BitgetWsCodec {
         }
     }
 
-    #[cfg(all(feature = "test-transport", not(feature = "production-transport")))]
     fn is_subscribe_accepted(outcome: &Self::Outcome) -> bool {
         matches!(outcome, BitgetDecoded::SubscribeAccepted { .. })
     }
