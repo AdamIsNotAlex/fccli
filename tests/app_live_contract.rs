@@ -396,6 +396,32 @@ fn run_with_observations(
     run_with_dependencies(["fccli", "btc", "1m", "--interactive"], deps)
 }
 
+// Let the finite feed end the session. A wall-clock quit key can overtake
+// delayed events and reconciliation acknowledgements on a slow runner.
+async fn observe_completed_feed(
+    provider: Arc<FakeProvider>,
+    timeframe: &str,
+) -> Vec<EpochObservation> {
+    let clock = Arc::clone(&provider.clock);
+    let mut deps = dependencies(
+        provider,
+        pending_input(),
+        Arc::new(TerminalLog::default()),
+        SharedWriter::default(),
+        clock,
+    );
+    let (observed, observations) = mpsc::channel();
+    deps.epoch_observer = Some(Arc::new(move |epoch| observed.send(epoch).unwrap()));
+    let run = run_with_dependencies(["fccli", "btc", timeframe, "--interactive"], deps);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("scripted feed did not finish"),
+        Ok(ExitCode::SUCCESS)
+    );
+    observations.try_iter().collect()
+}
+
 struct FailingResizeInput {
     terminal: Arc<TerminalLog>,
     phase: u8,
@@ -3582,32 +3608,13 @@ async fn emergency_pair_discards_delayed_old_generation_until_higher_generation_
                     status: ConnectionStatus::Connecting,
                 }),
             ],
-            Arc::clone(&clock),
+            clock,
         )
         .with_event_delay(Duration::from_millis(2))
-        .without_reconcile_ack_wait(),
+        .without_reconcile_ack_wait()
+        .closes_successfully(),
     );
-    let observations = Arc::new(Mutex::new(Vec::<EpochObservation>::new()));
-    let captured = Arc::clone(&observations);
-    let mut deps = dependencies(
-        provider,
-        delayed_key(Duration::from_millis(80), 'q'),
-        Arc::new(TerminalLog::default()),
-        SharedWriter::default(),
-        clock,
-    );
-    deps.epoch_observer = Some(Arc::new(move |observation| {
-        captured.acquire().push(observation)
-    }));
-
-    assert_eq!(
-        run_with_dependencies(["fccli", "btc", "1m", "--interactive"], deps)
-            .await
-            .unwrap(),
-        ExitCode::SUCCESS
-    );
-
-    let observations = observations.acquire();
+    let observations = observe_completed_feed(provider, "1m").await;
     let invalidation = observations
         .iter()
         .position(|observation| {
@@ -3700,31 +3707,12 @@ async fn repeated_saturation_cycles_keep_one_marker_and_reject_all_delayed_gener
     events.push(delayed_candle(second, 300_000, 61.0));
 
     let provider = Arc::new(
-        FakeProvider::new(vec![candle(0, 59_999)], events, Arc::clone(&clock))
+        FakeProvider::new(vec![candle(0, 59_999)], events, clock)
             .with_event_delay(Duration::from_millis(2))
-            .without_reconcile_ack_wait(),
+            .without_reconcile_ack_wait()
+            .closes_successfully(),
     );
-    let observations = Arc::new(Mutex::new(Vec::<EpochObservation>::new()));
-    let captured = Arc::clone(&observations);
-    let mut deps = dependencies(
-        provider,
-        delayed_key(Duration::from_millis(100), 'q'),
-        Arc::new(TerminalLog::default()),
-        SharedWriter::default(),
-        clock,
-    );
-    deps.epoch_observer = Some(Arc::new(move |observation| {
-        captured.acquire().push(observation)
-    }));
-
-    assert_eq!(
-        run_with_dependencies(["fccli", "btc", "1m", "--interactive"], deps)
-            .await
-            .unwrap(),
-        ExitCode::SUCCESS
-    );
-
-    let observations = observations.acquire();
+    let observations = observe_completed_feed(provider, "1m").await;
     assert!(observations.iter().any(|observation| {
         observation.active_generation.is_none() && observation.invalidated_generation == Some(first)
     }));
@@ -3923,27 +3911,11 @@ async fn unacknowledged_revision_invalidates_generation_before_backoff() {
         }),
     ];
     let provider = Arc::new(
-        FakeProvider::new(vec![candle(0, month_1 - 1)], events, Arc::clone(&clock))
-            .with_event_delay(Duration::from_millis(3)),
+        FakeProvider::new(vec![candle(0, month_1 - 1)], events, clock)
+            .with_event_delay(Duration::from_millis(3))
+            .closes_successfully(),
     );
-    let observations = Arc::new(Mutex::new(Vec::<EpochObservation>::new()));
-    let captured = Arc::clone(&observations);
-    let mut deps = dependencies(
-        provider.clone(),
-        delayed_key(Duration::from_millis(60), 'q'),
-        Arc::new(TerminalLog::default()),
-        SharedWriter::default(),
-        clock,
-    );
-    deps.epoch_observer = Some(Arc::new(move |observation| {
-        captured.acquire().push(observation)
-    }));
-    assert_eq!(
-        run_with_dependencies(["fccli", "btc", "1M", "--interactive"], deps)
-            .await
-            .unwrap(),
-        ExitCode::SUCCESS
-    );
+    let observations = observe_completed_feed(provider.clone(), "1M").await;
     assert_eq!(
         provider.acknowledgements.acquire().as_slice(),
         &[
@@ -3964,7 +3936,6 @@ async fn unacknowledged_revision_invalidates_generation_before_backoff() {
             },
         ]
     );
-    let observations = observations.acquire();
     let timeout_index = observations
         .iter()
         .position(|observation| matches!(
